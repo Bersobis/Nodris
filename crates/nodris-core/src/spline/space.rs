@@ -1,5 +1,6 @@
 //! Clamped B-spline spaces: knot vectors, basis values and derivatives.
 
+use super::SplineError;
 use crate::math::Real;
 
 /// A knot span narrower than this is treated as empty.
@@ -37,6 +38,47 @@ impl BSplineSpace {
         }
         knots.extend(std::iter::repeat_n(1.0, degree + 1));
         Self { degree, n, knots }
+    }
+
+    /// Builds a space from an explicit clamped knot vector.
+    ///
+    /// The basis count follows from the length, `n = knots.len() - degree - 1`.
+    /// Unlike [`BSplineSpace::open_uniform`], this returns an error instead of
+    /// panicking, because the knots come from a document and a document can be
+    /// wrong.
+    pub fn from_knots(degree: usize, knots: Vec<Real>) -> Result<Self, SplineError> {
+        if knots.len() < 2 * (degree + 1) {
+            return Err(SplineError::KnotCount {
+                knots: knots.len(),
+                degree,
+            });
+        }
+        if knots.iter().any(|knot| !knot.is_finite())
+            || knots.windows(2).any(|pair| pair[1] < pair[0])
+        {
+            return Err(SplineError::KnotsNotIncreasing);
+        }
+        let last = knots.len() - 1;
+        let clamped = knots[..=degree].iter().all(|&knot| knot == knots[0])
+            && knots[last - degree..]
+                .iter()
+                .all(|&knot| knot == knots[last]);
+        if !clamped {
+            return Err(SplineError::KnotsNotClamped);
+        }
+        Ok(Self {
+            degree,
+            n: knots.len() - degree - 1,
+            knots,
+        })
+    }
+
+    /// Degree implied by a knot vector and a basis count.
+    ///
+    /// Returns `None` when the two are incompatible, which is the check a patch
+    /// makes before it builds either direction.
+    pub fn degree_for(knots: &[Real], basis_count: usize) -> Option<usize> {
+        knots.len().checked_sub(basis_count + 1)
     }
 
     /// Polynomial degree.
@@ -160,6 +202,48 @@ fn basis_rec(knots: &[Real], degree: usize, index: usize, u: Real) -> Real {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_knots_rebuilds_the_open_uniform_space() {
+        for degree in 1..=3 {
+            for n in (degree + 1)..=(degree + 4) {
+                let uniform = BSplineSpace::open_uniform(degree, n);
+                let rebuilt = BSplineSpace::from_knots(degree, uniform.knots().to_vec()).unwrap();
+                assert_eq!(rebuilt, uniform);
+                assert_eq!(rebuilt.domain(), uniform.domain());
+            }
+        }
+    }
+
+    #[test]
+    fn from_knots_rejects_bad_vectors() {
+        assert_eq!(
+            BSplineSpace::from_knots(2, vec![0.0, 0.0, 1.0, 1.0]),
+            Err(SplineError::KnotCount {
+                knots: 4,
+                degree: 2,
+            })
+        );
+        assert_eq!(
+            BSplineSpace::from_knots(1, vec![0.0, 0.0, 0.5, 0.4, 1.0, 1.0]),
+            Err(SplineError::KnotsNotIncreasing)
+        );
+        assert_eq!(
+            BSplineSpace::from_knots(1, vec![0.0, 0.1, 0.5, 1.0]),
+            Err(SplineError::KnotsNotClamped)
+        );
+        assert_eq!(
+            BSplineSpace::from_knots(1, vec![0.0, 0.0, 0.5, Real::NAN, 1.0, 1.0]),
+            Err(SplineError::KnotsNotIncreasing)
+        );
+    }
+
+    #[test]
+    fn degree_for_inverts_the_knot_count() {
+        let knots = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+        assert_eq!(BSplineSpace::degree_for(&knots, 4), Some(2));
+        assert_eq!(BSplineSpace::degree_for(&knots, 7), None);
+    }
 
     #[test]
     fn a_quadratic_basis_matches_the_closed_form() {
