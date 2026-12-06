@@ -15,7 +15,7 @@
 use crate::element::{
     Element, ElementError, FrameElement, IgaPatchElement, ShellElement, TrussElement, DOF_PER_NODE,
 };
-use crate::math::{Real, Vec3};
+use crate::math::{BandedMatrix, Real, Vec3};
 use crate::model::{
     AreaId, AreaKind, ElementKind, Material, MaterialId, MemberId, Model, ModelIndex, NodeId,
     ObjectKind, ObjectRef, SectionId,
@@ -364,6 +364,91 @@ fn node_position(model: &Model, node: usize) -> Vec3 {
     Vec3::new(node.x, node.y, node.z)
 }
 
+/// The assembled stiffness of an element set, in banded storage.
+pub struct StiffnessMatrix {
+    matrix: BandedMatrix,
+    bandwidth: usize,
+}
+
+impl StiffnessMatrix {
+    /// The banded matrix, ready for a factorisation.
+    pub fn matrix(&self) -> &BandedMatrix {
+        &self.matrix
+    }
+
+    /// Half-bandwidth the matrix was allocated with.
+    pub fn bandwidth(&self) -> usize {
+        self.bandwidth
+    }
+}
+
+/// Half-bandwidth implied by the element connectivity, in equations.
+///
+/// An element couples its own degrees of freedom and nothing else, so the
+/// widest entry it can write is the span of its equations. Taking the widest
+/// span over all elements bounds the whole matrix, and the band never has to
+/// grow while elements are added.
+pub fn bandwidth_of(set: &ElementSet) -> usize {
+    let mut bandwidth = 1;
+    for instance in set.elements() {
+        let mut first = usize::MAX;
+        let mut last = 0;
+        for &dof in instance.element().dofs() {
+            if let Some(equation) = set.equations().equation(dof) {
+                first = first.min(equation);
+                last = last.max(equation);
+            }
+        }
+        if first != usize::MAX {
+            bandwidth = bandwidth.max(last - first + 1);
+        }
+    }
+    bandwidth
+}
+
+/// Adds every element's stiffness into one banded matrix.
+///
+/// The matrix is allocated at the bandwidth [`bandwidth_of`] reports, so an
+/// element never writes outside it and the allocation never grows. Degrees of
+/// freedom without an equation are skipped: they carry no unknown, and their
+/// stiffness would have nowhere to go.
+pub fn assemble_stiffness(set: &ElementSet) -> StiffnessMatrix {
+    let equations = set.equations();
+    let size = equations.equation_count();
+    let bandwidth = bandwidth_of(set);
+    let mut matrix = BandedMatrix::new(size, bandwidth);
+
+    for instance in set.elements() {
+        let element = instance.element();
+        let dofs = element.dofs();
+        let local = dofs.len();
+        debug_assert_eq!(
+            element.stiffness().len(),
+            local * local,
+            "an element reports a square stiffness"
+        );
+        let mapped: Vec<Option<usize>> = dofs.iter().map(|&dof| equations.equation(dof)).collect();
+        for (row, &row_equation) in mapped.iter().enumerate() {
+            let Some(row_equation) = row_equation else {
+                continue;
+            };
+            // The upper triangle only: `add_symmetric` writes both halves.
+            for (column, &column_equation) in mapped.iter().enumerate().skip(row) {
+                let Some(column_equation) = column_equation else {
+                    continue;
+                };
+                let value = element.stiffness()[row * local + column];
+                if value == 0.0 {
+                    continue;
+                }
+                matrix.add_symmetric(row_equation, column_equation, value);
+            }
+        }
+    }
+
+    StiffnessMatrix { matrix, bandwidth }
+}
+
 /// Material of an object, or the object named in the error.
 fn material_of<'a>(
     model: &'a Model,
@@ -661,5 +746,134 @@ mod tests {
         assert!(set.is_empty());
         assert_eq!(set.dof_count(), 0);
         assert_eq!(set.equations().equation_count(), 0);
+    }
+
+    /// The same stiffness as a dense matrix, built straight from the elements.
+    fn dense_reference(set: &ElementSet) -> Vec<Real> {
+        let size = set.equations().equation_count();
+        let mut dense = vec![0.0; size * size];
+        for instance in set.elements() {
+            let element = instance.element();
+            let dofs = element.dofs();
+            let local = dofs.len();
+            for (row, &row_dof) in dofs.iter().enumerate() {
+                let Some(row_equation) = set.equations().equation(row_dof) else {
+                    continue;
+                };
+                for (column, &column_dof) in dofs.iter().enumerate() {
+                    let Some(column_equation) = set.equations().equation(column_dof) else {
+                        continue;
+                    };
+                    dense[row_equation * size + column_equation] +=
+                        element.stiffness()[row * local + column];
+                }
+            }
+        }
+        dense
+    }
+
+    #[test]
+    fn the_assembled_matrix_matches_a_dense_reference() {
+        let set = ElementSet::build(&mixed_model()).expect("a valid mixed model");
+        let assembled = assemble_stiffness(&set);
+        let dense = dense_reference(&set);
+        let size = set.equations().equation_count();
+
+        assert_eq!(assembled.matrix().dim(), size);
+        for row in 0..size {
+            for column in 0..size {
+                let expected = dense[row * size + column];
+                let actual = assembled.matrix().get(row, column);
+                assert!(
+                    (actual - expected).abs() <= 1.0e-9 * expected.abs().max(1.0),
+                    "({row},{column}): {actual} against {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_assembled_matrix_is_symmetric() {
+        let set = ElementSet::build(&mixed_model()).expect("a valid mixed model");
+        let matrix = assemble_stiffness(&set);
+        let size = matrix.matrix().dim();
+        for row in 0..size {
+            for column in 0..size {
+                assert_eq!(
+                    matrix.matrix().get(row, column),
+                    matrix.matrix().get(column, row),
+                    "({row},{column})"
+                );
+            }
+        }
+    }
+
+    /// Three nodes in a line with two members, so each member couples twelve
+    /// consecutive equations.
+    fn chain_model() -> Model {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, x) in [(1, 0.0), (2, 1.0), (3, 2.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, 0.0, 0.0))
+                .unwrap();
+        }
+        for (id, start, end) in [(4, 1, 2), (5, 2, 3)] {
+            model
+                .add_member(Member::new(
+                    MemberId::new(id),
+                    NodeId::new(start),
+                    NodeId::new(end),
+                    SectionId::new(2),
+                    0.0,
+                    ElementKind::Frame,
+                ))
+                .unwrap();
+        }
+        model
+    }
+
+    #[test]
+    fn the_bandwidth_follows_the_connectivity() {
+        let set = ElementSet::build(&chain_model()).expect("a valid chain");
+        assert_eq!(bandwidth_of(&set), 2 * DOF_PER_NODE);
+
+        let assembled = assemble_stiffness(&set);
+        assert_eq!(assembled.bandwidth(), 2 * DOF_PER_NODE);
+        assert_eq!(assembled.matrix().bandwidth(), 2 * DOF_PER_NODE);
+        assert_eq!(assembled.matrix().stored(), 18 * 2 * DOF_PER_NODE);
+    }
+
+    #[test]
+    fn a_wider_element_widens_the_band() {
+        let mut model = chain_model();
+        // A member from the first node to the last couples equations 0 to 17,
+        // three nodes apart instead of one.
+        model
+            .add_member(Member::new(
+                MemberId::new(20),
+                NodeId::new(1),
+                NodeId::new(3),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Frame,
+            ))
+            .unwrap();
+        let set = ElementSet::build(&model).expect("a valid chain");
+        assert_eq!(bandwidth_of(&set), 3 * DOF_PER_NODE);
+        assert_eq!(
+            assemble_stiffness(&set).matrix().stored(),
+            18 * 3 * DOF_PER_NODE
+        );
+    }
+
+    #[test]
+    fn an_empty_set_assembles_an_empty_matrix() {
+        let set = ElementSet::build(&Model::new()).expect("an empty model is valid");
+        let assembled = assemble_stiffness(&set);
+        assert_eq!(assembled.matrix().dim(), 0);
+        assert_eq!(assembled.matrix().stored(), 0);
+        assert_eq!(assembled.bandwidth(), 1);
     }
 }
