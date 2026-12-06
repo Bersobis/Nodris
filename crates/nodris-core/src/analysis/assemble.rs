@@ -13,14 +13,23 @@
 //! changing this one.
 
 use crate::element::{
-    Element, ElementError, FrameElement, IgaPatchElement, ShellElement, TrussElement, DOF_PER_NODE,
+    node_dofs, Element, ElementError, FrameElement, IgaPatchElement, ShellElement, TrussElement,
+    DOF_PER_NODE,
 };
-use crate::math::{BandedMatrix, Real, Vec3};
+use crate::math::{BandedMatrix, Real, SolveError, Vec3};
 use crate::model::{
     AreaId, AreaKind, ElementKind, Material, MaterialId, MemberId, Model, ModelIndex, NodeId,
     ObjectKind, ObjectRef, SectionId,
 };
 use crate::spline::{BSplinePatch, SplineError};
+
+/// A diagonal at or below this fraction of the largest one counts as empty.
+///
+/// The threshold is relative because stiffness magnitudes span orders of
+/// magnitude between a rotation and a translation, and between a thin shell and
+/// a stiff frame. An absolute cutoff would deactivate a real degree of freedom
+/// in one model and keep an empty one in another.
+const ZERO_DIAGONAL_RELATIVE: Real = 1.0e-12;
 
 /// Why a model could not be turned into an element set.
 ///
@@ -147,7 +156,7 @@ impl ElementInstance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EquationMap {
     equation_of_dof: Vec<Option<usize>>,
-    equation_count: usize,
+    dofs: Vec<usize>,
 }
 
 impl EquationMap {
@@ -155,13 +164,58 @@ impl EquationMap {
     pub fn all_free(dof_count: usize) -> Self {
         Self {
             equation_of_dof: (0..dof_count).map(Some).collect(),
-            equation_count: dof_count,
+            dofs: (0..dof_count).collect(),
         }
+    }
+
+    /// Numbers the degrees of freedom that are neither restrained nor empty.
+    ///
+    /// `restrained` is indexed by global degree of freedom, and `diagonal`
+    /// holds the assembled stiffness diagonal. A free degree of freedom whose
+    /// diagonal is at or below `empty` carries no stiffness at all: it is
+    /// removed here rather than given a penalty, because a penalty would
+    /// invent stiffness the model does not have.
+    fn reduced(restrained: &[bool], diagonal: &[Real], empty: Real) -> (Self, usize) {
+        let mut equation_of_dof = vec![None; restrained.len()];
+        let mut dofs = Vec::new();
+        let mut deactivated = 0;
+        for dof in 0..restrained.len() {
+            if restrained[dof] {
+                continue;
+            }
+            // A NaN diagonal can only come from a non-finite stiffness, and it
+            // must not be treated as a usable unknown.
+            if diagonal[dof].is_nan() || diagonal[dof] <= empty {
+                deactivated += 1;
+                continue;
+            }
+            equation_of_dof[dof] = Some(dofs.len());
+            dofs.push(dof);
+        }
+        (
+            Self {
+                equation_of_dof,
+                dofs,
+            },
+            deactivated,
+        )
     }
 
     /// Equation number of a global degree of freedom, if it has one.
     pub fn equation(&self, dof: usize) -> Option<usize> {
         self.equation_of_dof.get(dof).copied().flatten()
+    }
+
+    /// Global degree of freedom of an equation, the inverse of [`equation`].
+    ///
+    /// [`equation`]: EquationMap::equation
+    pub fn dof(&self, equation: usize) -> Option<usize> {
+        self.dofs.get(equation).copied()
+    }
+
+    /// Global degree of freedom of every equation, in equation order.
+    pub fn dofs(&self) -> &[usize] {
+        &self.dofs
     }
 
     /// True when the degree of freedom is part of the solved system.
@@ -171,7 +225,7 @@ impl EquationMap {
 
     /// Number of equations, which is the size of the solved system.
     pub fn equation_count(&self) -> usize {
-        self.equation_count
+        self.dofs.len()
     }
 
     /// Number of global degrees of freedom the map covers.
@@ -185,6 +239,7 @@ pub struct ElementSet {
     instances: Vec<ElementInstance>,
     node_count: usize,
     equations: EquationMap,
+    deactivated: usize,
 }
 
 impl ElementSet {
@@ -324,7 +379,59 @@ impl ElementSet {
             instances,
             node_count,
             equations: EquationMap::all_free(node_count * DOF_PER_NODE),
+            deactivated: 0,
         })
+    }
+
+    /// Narrows the numbering to the unknowns and returns how many degrees of
+    /// freedom were deactivated for carrying no stiffness.
+    ///
+    /// A restrained degree of freedom is removed because the support holds it.
+    /// A free degree of freedom whose assembled diagonal is zero is removed
+    /// because nothing resists it: a truss has no rotational stiffness, a
+    /// shell has no drilling stiffness, and a node no element touches has
+    /// none of either. Removing them is what keeps the matrix positive
+    /// definite without a fictitious penalty.
+    pub fn apply_supports(&mut self, model: &Model) -> usize {
+        let dof_count = self.dof_count();
+        let mut diagonal = vec![0.0; dof_count];
+        for instance in &self.instances {
+            let element = instance.element();
+            let dofs = element.dofs();
+            let local = dofs.len();
+            let stiffness = element.stiffness();
+            for (row, &dof) in dofs.iter().enumerate() {
+                diagonal[dof] += stiffness[row * local + row].abs();
+            }
+        }
+        let largest = diagonal
+            .iter()
+            .fold(0.0_f64, |peak, value| peak.max(*value));
+        let empty = (largest * ZERO_DIAGONAL_RELATIVE).max(f64::MIN_POSITIVE);
+
+        let mut restrained = vec![false; dof_count];
+        for (position, node) in model.nodes().iter().enumerate() {
+            let Some(mask) = model.node_restraints(node.id) else {
+                continue;
+            };
+            let flags = [mask.tx, mask.ty, mask.tz, mask.rx, mask.ry, mask.rz];
+            for (component, &dof) in node_dofs(position).iter().enumerate() {
+                restrained[dof] = flags[component];
+            }
+        }
+
+        let (equations, deactivated) = EquationMap::reduced(&restrained, &diagonal, empty);
+        self.equations = equations;
+        self.deactivated = deactivated;
+        deactivated
+    }
+
+    /// Degrees of freedom removed because they carried no stiffness.
+    ///
+    /// Restrained degrees of freedom are not counted here: they are held, not
+    /// empty, and the two need different explanations in a report.
+    pub fn deactivated(&self) -> usize {
+        self.deactivated
     }
 
     /// The elements, in model order: members, then areas, then patches.
@@ -374,6 +481,11 @@ impl StiffnessMatrix {
     /// The banded matrix, ready for a factorisation.
     pub fn matrix(&self) -> &BandedMatrix {
         &self.matrix
+    }
+
+    /// Takes the matrix out for a factorisation that consumes it.
+    pub fn into_matrix(self) -> BandedMatrix {
+        self.matrix
     }
 
     /// Half-bandwidth the matrix was allocated with.
@@ -449,6 +561,114 @@ pub fn assemble_stiffness(set: &ElementSet) -> StiffnessMatrix {
     StiffnessMatrix { matrix, bandwidth }
 }
 
+/// Why the reduced system could not be solved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SolveFailure {
+    /// No degree of freedom is an unknown, so there is nothing to solve.
+    NoFreeEquations,
+    /// The reduced matrix is singular or not positive definite.
+    Solve(SolveError),
+}
+
+impl std::fmt::Display for SolveFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoFreeEquations => {
+                write!(f, "no free degree of freedom: every one is held or empty")
+            }
+            Self::Solve(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SolveFailure {}
+
+/// Solves the reduced system and expands the answer to every global degree of
+/// freedom.
+///
+/// `load` is indexed by global degree of freedom, like a result vector, and
+/// only the entries that have an equation reach the solver. The displacement
+/// of a restrained or deactivated degree of freedom is zero, which is what the
+/// support means and what reaction recovery needs.
+pub fn solve(
+    set: &ElementSet,
+    matrix: StiffnessMatrix,
+    load: &[Real],
+) -> Result<Vec<Real>, SolveFailure> {
+    assert_eq!(
+        load.len(),
+        set.dof_count(),
+        "the load vector is indexed by global degree of freedom"
+    );
+    let equations = set.equations();
+    if equations.equation_count() == 0 {
+        return Err(SolveFailure::NoFreeEquations);
+    }
+
+    let mut right_hand_side = vec![0.0; equations.equation_count()];
+    for (dof, &value) in load.iter().enumerate() {
+        if let Some(equation) = equations.equation(dof) {
+            right_hand_side[equation] = value;
+        }
+    }
+
+    let factored = matrix.into_matrix().factor().map_err(SolveFailure::Solve)?;
+    factored
+        .solve(&mut right_hand_side)
+        .map_err(SolveFailure::Solve)?;
+
+    let mut displacement = vec![0.0; set.dof_count()];
+    for (equation, &dof) in equations.dofs().iter().enumerate() {
+        displacement[dof] = right_hand_side[equation];
+    }
+    Ok(displacement)
+}
+
+/// `K·d` at every global degree of freedom, summed element by element.
+///
+/// The displacement vector is indexed by global degree of freedom, so a
+/// restrained entry is zero and contributes nothing, exactly as the support
+/// requires.
+pub fn internal_forces(set: &ElementSet, displacement: &[Real]) -> Vec<Real> {
+    assert_eq!(
+        displacement.len(),
+        set.dof_count(),
+        "the displacement vector is indexed by global degree of freedom"
+    );
+    let mut forces = vec![0.0; set.dof_count()];
+    for instance in set.elements() {
+        let element = instance.element();
+        let dofs = element.dofs();
+        let local = dofs.len();
+        let stiffness = element.stiffness();
+        for (row, &dof) in dofs.iter().enumerate() {
+            let mut force = 0.0;
+            for (column, &other) in dofs.iter().enumerate() {
+                force += stiffness[row * local + column] * displacement[other];
+            }
+            forces[dof] += force;
+        }
+    }
+    forces
+}
+
+/// Reactions at the restrained degrees of freedom, `K·d − p`.
+///
+/// The result is indexed by global degree of freedom and is zero at every
+/// degree of freedom that is not restrained: the residual there is roundoff,
+/// and reporting it as a reaction would hide which support carried what.
+pub fn reactions(set: &ElementSet, displacement: &[Real], load: &[Real]) -> Vec<Real> {
+    let mut forces = internal_forces(set, displacement);
+    for (dof, (force, applied)) in forces.iter_mut().zip(load).enumerate() {
+        if set.equations().is_free(dof) {
+            *force = 0.0;
+        } else {
+            *force -= applied;
+        }
+    }
+    forces
+}
+
 /// Material of an object, or the object named in the error.
 fn material_of<'a>(
     model: &'a Model,
@@ -467,7 +687,8 @@ fn material_of<'a>(
 mod tests {
     use super::*;
     use crate::model::{
-        Area, AreaId, Material, Member, MemberId, Node, PatchId, Section, SectionId, SplinePatch,
+        Area, AreaId, Material, Member, MemberId, Node, PatchId, Restraints, Section, SectionId,
+        SplinePatch, Support, SupportDefinition, SupportDefinitionId,
     };
 
     fn material() -> Material {
@@ -875,5 +1096,177 @@ mod tests {
         assert_eq!(assembled.matrix().dim(), 0);
         assert_eq!(assembled.matrix().stored(), 0);
         assert_eq!(assembled.bandwidth(), 1);
+    }
+
+    /// One bar along X: the first node is pinned, the second is held in Y and
+    /// Z but free to move and rotate about the bar axis.
+    fn bar_model() -> Model {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, x) in [(1, 0.0), (2, 2.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, 0.0, 0.0))
+                .unwrap();
+        }
+        model
+            .add_member(Member::new(
+                MemberId::new(3),
+                NodeId::new(1),
+                NodeId::new(2),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Truss,
+            ))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(4),
+                "PIN",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        model
+            .add_support(Support::new(NodeId::new(1), SupportDefinitionId::new(4)))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(5),
+                "ROLLER",
+                Restraints::new(false, true, true, false, false, false),
+            ))
+            .unwrap();
+        model
+            .add_support(Support::new(NodeId::new(2), SupportDefinitionId::new(5)))
+            .unwrap();
+        model.apply_supports().unwrap();
+        model
+    }
+
+    #[test]
+    fn a_truss_solves_once_its_empty_rotations_are_deactivated() {
+        let model = bar_model();
+        let mut set = ElementSet::build(&model).expect("a valid bar");
+        assert_eq!(set.apply_supports(&model), 3);
+
+        // One unknown: the axial translation of the free end. The three free
+        // rotations of that node carry no stiffness and are removed.
+        assert_eq!(set.equations().equation_count(), 1);
+        assert_eq!(set.equations().dofs(), [DOF_PER_NODE]);
+        for dof in 0..DOF_PER_NODE {
+            assert!(!set.equations().is_free(dof), "node 1 is held");
+        }
+        assert!(set.equations().is_free(DOF_PER_NODE));
+
+        let mut load = vec![0.0; set.dof_count()];
+        load[DOF_PER_NODE] = 100.0;
+        let matrix = assemble_stiffness(&set);
+        assert_eq!(matrix.matrix().dim(), 1);
+        let displacement = solve(&set, matrix, &load).expect("one unknown solves");
+
+        let axial = 210_000_000.0 * 5.38e-3 / 2.0;
+        let expected = 100.0 / axial;
+        assert!(
+            (displacement[DOF_PER_NODE] - expected).abs() < 1.0e-12 * expected.abs(),
+            "{displacement:?}"
+        );
+        assert_eq!(displacement[0], 0.0);
+
+        let reaction = reactions(&set, &displacement, &load);
+        assert!((reaction[0] + 100.0).abs() < 1.0e-9, "{reaction:?}");
+        for dof in 1..set.dof_count() {
+            assert!(reaction[dof].abs() < 1.0e-9, "{reaction:?}");
+        }
+    }
+
+    /// One shell over four nodes, with nothing else in the model.
+    fn shell_model() -> Model {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        for (id, x, y) in [(1, 0.0, 0.0), (2, 3.0, 0.0), (3, 3.0, 2.0), (4, 0.0, 2.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, y, 0.0))
+                .unwrap();
+        }
+        model
+            .add_area(Area::new(
+                AreaId::new(6),
+                [
+                    NodeId::new(1),
+                    NodeId::new(2),
+                    NodeId::new(3),
+                    NodeId::new(4),
+                ],
+                MaterialId::new(1),
+                0.02,
+                AreaKind::Shell,
+            ))
+            .unwrap();
+        model
+    }
+
+    #[test]
+    fn a_shell_deactivates_one_drilling_rotation_per_joint() {
+        let model = shell_model();
+        let mut set = ElementSet::build(&model).expect("a valid shell");
+        assert_eq!(set.apply_supports(&model), 4);
+        assert_eq!(set.equations().equation_count(), 4 * DOF_PER_NODE - 4);
+        for node in 0..4 {
+            assert!(!set.equations().is_free(node * DOF_PER_NODE + 5));
+        }
+    }
+
+    #[test]
+    fn a_node_no_element_touches_is_deactivated() {
+        let mut model = bar_model();
+        model
+            .add_node(Node::new(NodeId::new(9), 5.0, 5.0, 5.0))
+            .unwrap();
+        let mut set = ElementSet::build(&model).expect("a valid bar");
+        assert_eq!(set.apply_supports(&model), 3 + DOF_PER_NODE);
+    }
+
+    #[test]
+    fn a_fully_restrained_model_has_nothing_to_solve() {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, x) in [(1, 0.0), (2, 2.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, 0.0, 0.0))
+                .unwrap();
+        }
+        model
+            .add_member(Member::new(
+                MemberId::new(3),
+                NodeId::new(1),
+                NodeId::new(2),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Truss,
+            ))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(4),
+                "FIXED",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        for node in [1, 2] {
+            model
+                .add_support(Support::new(NodeId::new(node), SupportDefinitionId::new(4)))
+                .unwrap();
+        }
+        model.apply_supports().unwrap();
+
+        let mut set = ElementSet::build(&model).expect("a valid bar");
+        assert_eq!(set.apply_supports(&model), 0);
+        assert_eq!(set.equations().equation_count(), 0);
+        let matrix = assemble_stiffness(&set);
+        assert_eq!(
+            solve(&set, matrix, &vec![0.0; set.dof_count()]).err(),
+            Some(SolveFailure::NoFreeEquations)
+        );
     }
 }
