@@ -11,7 +11,8 @@
 //! describe, with stable ids. [`element`] is the formulation contract built
 //! on that model and maths, including the one six-DOF-per-node order.
 //! [`spline`] holds the B-spline spaces and patch geometry that the
-//! isogeometric elements build on.
+//! isogeometric elements build on. [`analysis`] turns the model into elements
+//! and numbers the equations.
 //!
 //! The solver's guarantees and limits are recorded in
 //! `docs/SOLVER-GUARANTEES.md` at the workspace root.
@@ -19,12 +20,14 @@
 //! Nodris is a rebuild of Stodola, reconstructed from a plan that numbers its
 //! commits, `P0-02` and so on. Those ids refer to the plan.
 
+pub mod analysis;
 pub mod element;
 pub mod math;
 pub mod model;
 pub mod spline;
 pub mod units;
 
+pub use analysis::{BuildError, ElementInstance, ElementSet, EquationMap};
 pub use element::{
     end_forces, local_axes, local_frame_stiffness, member_dofs, node_dofs, to_global, Element,
     ElementError, FrameElement, IgaPatchElement, InitialStress, ShellElement, ShellForces,
