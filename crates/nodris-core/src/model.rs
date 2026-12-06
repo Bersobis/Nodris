@@ -221,21 +221,39 @@ impl AreaKind {
 /// A four-node area prepared for shell meshing.
 ///
 /// The nodes are references to model nodes, so moving a node rebuilds the
-/// area geometry without changing the document object.
+/// area geometry without changing the document object. Thickness and material
+/// belong to the area, not to the nodes, so the same four corners can carry a
+/// thin plate and a thick slab.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
     /// Stable document id.
     pub id: AreaId,
     /// Corner nodes in circuit order.
     pub nodes: [NodeId; 4],
+    /// Material the area is made of.
+    pub material: MaterialId,
+    /// Shell thickness in metres.
+    pub thickness: Real,
     /// Shell, membrane or plate intent.
     pub kind: AreaKind,
 }
 
 impl Area {
-    /// Creates an area from four corner node ids.
-    pub const fn new(id: AreaId, nodes: [NodeId; 4], kind: AreaKind) -> Self {
-        Self { id, nodes, kind }
+    /// Creates an area from four corner node ids, a material and a thickness.
+    pub const fn new(
+        id: AreaId,
+        nodes: [NodeId; 4],
+        material: MaterialId,
+        thickness: Real,
+        kind: AreaKind,
+    ) -> Self {
+        Self {
+            id,
+            nodes,
+            material,
+            thickness,
+            kind,
+        }
     }
 }
 
@@ -266,6 +284,10 @@ impl PatchDirection {
 pub struct SplinePatch {
     /// Stable document id.
     pub id: PatchId,
+    /// Material the patch is made of.
+    pub material: MaterialId,
+    /// Shell thickness in metres.
+    pub thickness: Real,
     /// Polynomial degree in the U direction.
     pub degree_u: u8,
     /// Polynomial degree in the V direction.
@@ -282,8 +304,11 @@ pub struct SplinePatch {
 
 impl SplinePatch {
     /// Creates a patch and checks its knot vectors and control-net shape.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: PatchId,
+        material: MaterialId,
+        thickness: Real,
         degree_u: u8,
         degree_v: u8,
         knots_u: Vec<Real>,
@@ -293,6 +318,8 @@ impl SplinePatch {
     ) -> Self {
         Self {
             id,
+            material,
+            thickness,
             degree_u,
             degree_v,
             knots_u,
@@ -303,8 +330,11 @@ impl SplinePatch {
     }
 
     /// Creates a non-rational patch with every weight set to one.
+    #[allow(clippy::too_many_arguments)]
     pub fn unweighted(
         id: PatchId,
+        material: MaterialId,
+        thickness: Real,
         degree_u: u8,
         degree_v: u8,
         knots_u: Vec<Real>,
@@ -314,6 +344,8 @@ impl SplinePatch {
         let weights = control_net.iter().map(|row| vec![1.0; row.len()]).collect();
         Self::new(
             id,
+            material,
+            thickness,
             degree_u,
             degree_v,
             knots_u,
@@ -1297,12 +1329,18 @@ impl Material {
 }
 
 /// Cross-section properties in SI.
+///
+/// A section is geometry plus the material it is made of. Analysis resolves the
+/// material once, here, so a member never has to guess which density or
+/// modulus its section carries.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
     /// Stable document id.
     pub id: SectionId,
     /// Human-facing name from the section table.
     pub name: String,
+    /// Material the section is made of.
+    pub material: MaterialId,
     /// Area in m².
     pub area: Real,
     /// Second moment about the local y axis, in m⁴.
@@ -1317,9 +1355,11 @@ pub struct Section {
 
 impl Section {
     /// Creates a section from SI values.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: SectionId,
         name: impl Into<String>,
+        material: MaterialId,
         area: Real,
         inertia_y: Real,
         inertia_z: Real,
@@ -1329,6 +1369,7 @@ impl Section {
         Self {
             id,
             name: name.into(),
+            material,
             area,
             inertia_y,
             inertia_z,
@@ -1342,9 +1383,11 @@ impl Section {
     /// Areas arrive in mm², moments and torsional constants in mm⁴, and the
     /// warping constant in mm⁶. Each value is converted here, once, so an
     /// element never has to know which table it came from.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_tables(
         id: SectionId,
         name: impl Into<String>,
+        material: MaterialId,
         area_mm2: Real,
         inertia_y_mm4: Real,
         inertia_z_mm4: Real,
@@ -1354,6 +1397,7 @@ impl Section {
         Self::new(
             id,
             name,
+            material,
             area_from_mm2(area_mm2),
             inertia_from_mm4(inertia_y_mm4),
             inertia_from_mm4(inertia_z_mm4),
@@ -1842,6 +1886,14 @@ impl Model {
                 });
             }
         }
+        for section in &self.sections {
+            if index.material(section.material).is_none() {
+                return Err(ModelError::UnknownSectionMaterial {
+                    section: section.id,
+                    material: section.material,
+                });
+            }
+        }
         for area in &self.areas {
             for node in area.nodes {
                 if index.node(node).is_none() {
@@ -1850,6 +1902,12 @@ impl Model {
                         node,
                     });
                 }
+            }
+            if index.material(area.material).is_none() {
+                return Err(ModelError::UnknownAreaMaterial {
+                    area: area.id,
+                    material: area.material,
+                });
             }
         }
         for patch in &self.patches {
@@ -1862,6 +1920,12 @@ impl Model {
                         });
                     }
                 }
+            }
+            if index.material(patch.material).is_none() {
+                return Err(ModelError::UnknownPatchMaterial {
+                    patch: patch.id,
+                    material: patch.material,
+                });
             }
         }
         for load in &self.loads {
@@ -2013,14 +2077,26 @@ pub enum ModelError {
         member: MemberId,
         section: SectionId,
     },
+    /// A section references a material that is not in the model.
+    UnknownSectionMaterial {
+        section: SectionId,
+        material: MaterialId,
+    },
     /// An area id was used twice.
     DuplicateArea { id: AreaId },
     /// A spline patch id was used twice.
     DuplicatePatch { id: PatchId },
     /// An area references a node that is not in the model.
     UnknownAreaNode { area: AreaId, node: NodeId },
+    /// An area references a material that is not in the model.
+    UnknownAreaMaterial { area: AreaId, material: MaterialId },
     /// A patch references a node that is not in the model.
     UnknownPatchNode { patch: PatchId, node: NodeId },
+    /// A patch references a material that is not in the model.
+    UnknownPatchMaterial {
+        patch: PatchId,
+        material: MaterialId,
+    },
     /// A patch control net or weight net is not rectangular.
     PatchNetShape { patch: PatchId },
     /// A knot vector does not match its control-net dimension.
@@ -2131,6 +2207,12 @@ impl fmt::Display for ModelError {
                 member.get(),
                 section.get()
             ),
+            ModelError::UnknownSectionMaterial { section, material } => write!(
+                f,
+                "section {} references unknown material {}",
+                section.get(),
+                material.get()
+            ),
             ModelError::DuplicateArea { id } => write!(f, "duplicate area id {}", id.get()),
             ModelError::DuplicatePatch { id } => write!(f, "duplicate patch id {}", id.get()),
             ModelError::UnknownAreaNode { area, node } => write!(
@@ -2139,11 +2221,23 @@ impl fmt::Display for ModelError {
                 area.get(),
                 node.get()
             ),
+            ModelError::UnknownAreaMaterial { area, material } => write!(
+                f,
+                "area {} references unknown material {}",
+                area.get(),
+                material.get()
+            ),
             ModelError::UnknownPatchNode { patch, node } => write!(
                 f,
                 "patch {} references unknown node {}",
                 patch.get(),
                 node.get()
+            ),
+            ModelError::UnknownPatchMaterial { patch, material } => write!(
+                f,
+                "patch {} references unknown material {}",
+                patch.get(),
+                material.get()
             ),
             ModelError::PatchNetShape { patch } => {
                 write!(f, "patch {} has a non-rectangular net", patch.get())
@@ -2308,12 +2402,17 @@ impl ModelError {
             ModelError::UnknownSection { member, .. } => {
                 ObjectRef::new(ObjectKind::Member, member.get())
             }
+            ModelError::UnknownSectionMaterial { section, .. } => {
+                ObjectRef::new(ObjectKind::Section, section.get())
+            }
             ModelError::DuplicateArea { id } => ObjectRef::new(ObjectKind::Area, id.get()),
             ModelError::DuplicatePatch { id } => ObjectRef::new(ObjectKind::Patch, id.get()),
-            ModelError::UnknownAreaNode { area, .. } => {
+            ModelError::UnknownAreaNode { area, .. }
+            | ModelError::UnknownAreaMaterial { area, .. } => {
                 ObjectRef::new(ObjectKind::Area, area.get())
             }
-            ModelError::UnknownPatchNode { patch, .. } => {
+            ModelError::UnknownPatchNode { patch, .. }
+            | ModelError::UnknownPatchMaterial { patch, .. } => {
                 ObjectRef::new(ObjectKind::Patch, patch.get())
             }
             ModelError::PatchNetShape { patch }
@@ -2514,6 +2613,7 @@ mod tests {
             .add_section(Section::from_tables(
                 SectionId::new(9),
                 "test",
+                MaterialId::new(2),
                 1.0e6,
                 1.0e12,
                 5.0e11,
@@ -2550,12 +2650,16 @@ mod tests {
                     NodeId::new(11),
                     NodeId::new(12),
                 ],
+                MaterialId::new(2),
+                0.02,
                 AreaKind::Shell,
             ))
             .unwrap();
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(6),
+                MaterialId::new(2),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],
@@ -2667,6 +2771,7 @@ mod tests {
             model.add_section(Section::new(
                 SectionId::new(9),
                 "duplicate",
+                MaterialId::new(2),
                 1.0,
                 1.0,
                 1.0,
@@ -2699,6 +2804,8 @@ mod tests {
                 NodeId::new(11),
                 NodeId::new(12),
             ],
+            MaterialId::new(2),
+            0.02,
             AreaKind::Plate,
         );
         assert_eq!(
@@ -2707,6 +2814,8 @@ mod tests {
         );
         let duplicate_patch = SplinePatch::unweighted(
             PatchId::new(6),
+            MaterialId::new(2),
+            0.02,
             1,
             1,
             vec![0.0, 0.0, 1.0, 1.0],
@@ -2737,6 +2846,7 @@ mod tests {
         let section = Section::from_tables(
             SectionId::new(9),
             "test",
+            MaterialId::new(2),
             1.0e6,
             1.0e12,
             5.0e11,
@@ -2841,6 +2951,8 @@ mod tests {
                 NodeId::new(11),
                 NodeId::new(99),
             ],
+            MaterialId::new(2),
+            0.02,
             AreaKind::Membrane,
         );
         assert_eq!(
@@ -2857,6 +2969,8 @@ mod tests {
         let mut model = nodes_only();
         let patch = SplinePatch::unweighted(
             PatchId::new(8),
+            MaterialId::new(2),
+            0.02,
             1,
             1,
             vec![0.0, 0.0, 1.0, 1.0],
@@ -2876,10 +2990,86 @@ mod tests {
     }
 
     #[test]
+    fn a_section_material_must_exist() {
+        let mut model = nodes_only();
+        model
+            .add_section(Section::new(
+                SectionId::new(9),
+                "orphan",
+                MaterialId::new(42),
+                0.01,
+                1.0e-5,
+                1.0e-5,
+                1.0e-5,
+                0.0,
+            ))
+            .unwrap();
+        assert_eq!(
+            model.validate(),
+            Err(ModelError::UnknownSectionMaterial {
+                section: SectionId::new(9),
+                material: MaterialId::new(42),
+            })
+        );
+    }
+
+    #[test]
+    fn an_area_or_patch_material_must_exist() {
+        let mut model = nodes_only();
+        model
+            .add_area(Area::new(
+                AreaId::new(5),
+                [
+                    NodeId::new(7),
+                    NodeId::new(3),
+                    NodeId::new(11),
+                    NodeId::new(12),
+                ],
+                MaterialId::new(42),
+                0.02,
+                AreaKind::Shell,
+            ))
+            .unwrap();
+        assert_eq!(
+            model.validate(),
+            Err(ModelError::UnknownAreaMaterial {
+                area: AreaId::new(5),
+                material: MaterialId::new(42),
+            })
+        );
+
+        let mut model = nodes_only();
+        model
+            .add_patch(SplinePatch::unweighted(
+                PatchId::new(6),
+                MaterialId::new(42),
+                0.02,
+                1,
+                1,
+                vec![0.0, 0.0, 1.0, 1.0],
+                vec![0.0, 0.0, 1.0, 1.0],
+                vec![
+                    vec![NodeId::new(7), NodeId::new(3)],
+                    vec![NodeId::new(11), NodeId::new(12)],
+                ],
+            ))
+            .unwrap();
+        assert_eq!(
+            model.validate(),
+            Err(ModelError::UnknownPatchMaterial {
+                patch: PatchId::new(6),
+                material: MaterialId::new(42),
+            })
+        );
+    }
+
+    #[test]
     fn patch_with_ragged_net_is_rejected() {
         let mut model = nodes_only();
         let patch = SplinePatch::unweighted(
             PatchId::new(8),
+            MaterialId::new(2),
+            0.02,
             1,
             1,
             vec![0.0, 0.0, 1.0, 1.0],
@@ -2899,6 +3089,8 @@ mod tests {
         let mut model = nodes_only();
         let patch = SplinePatch::unweighted(
             PatchId::new(8),
+            MaterialId::new(2),
+            0.02,
             1,
             1,
             vec![0.0, 0.0, 1.0],
@@ -2922,6 +3114,8 @@ mod tests {
         let mut model = nodes_only();
         let patch = SplinePatch::unweighted(
             PatchId::new(8),
+            MaterialId::new(2),
+            0.02,
             1,
             1,
             vec![0.0, 0.5, 1.0, 1.0],
@@ -2944,6 +3138,8 @@ mod tests {
     fn patch_weight_shape_is_checked() {
         let patch = SplinePatch::new(
             PatchId::new(8),
+            MaterialId::new(2),
+            0.02,
             1,
             1,
             vec![0.0, 0.0, 1.0, 1.0],
@@ -2976,13 +3172,30 @@ mod tests {
         }
     }
 
+    /// An empty model holding the material the patch fixtures reference.
+    fn with_steel() -> Model {
+        let mut model = Model::new();
+        model
+            .add_material(Material::from_mpa(
+                MaterialId::new(2),
+                "S355",
+                7850.0,
+                210_000.0,
+                0.3,
+            ))
+            .unwrap();
+        model
+    }
+
     /// Two patches whose `xi0` rows overlap on two of three control points.
     fn patches_with_partial_edge() -> Model {
-        let mut model = Model::new();
+        let mut model = with_steel();
         add_nodes(&mut model, &[1, 2, 3, 4, 5, 6, 7, 8]);
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(1),
+                MaterialId::new(2),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],
@@ -2996,6 +3209,8 @@ mod tests {
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(2),
+                MaterialId::new(2),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],
@@ -3011,11 +3226,13 @@ mod tests {
 
     /// Two patches that already share a whole edge.
     fn patches_sharing_edge() -> Model {
-        let mut model = Model::new();
+        let mut model = with_steel();
         add_nodes(&mut model, &[1, 2, 3, 4, 5, 6]);
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(1),
+                MaterialId::new(2),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],
@@ -3029,6 +3246,8 @@ mod tests {
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(2),
+                MaterialId::new(2),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],
@@ -3046,6 +3265,8 @@ mod tests {
     fn patch_edges_follow_the_control_net() {
         let patch = SplinePatch::unweighted(
             PatchId::new(1),
+            MaterialId::new(2),
+            0.02,
             1,
             1,
             vec![0.0, 0.0, 1.0, 1.0],
@@ -3096,11 +3317,13 @@ mod tests {
 
     /// Two patches that meet at one corner only, as in a grid.
     fn patches_touching_at_a_corner() -> Model {
-        let mut model = Model::new();
+        let mut model = with_steel();
         add_nodes(&mut model, &[1, 2, 3, 4, 5, 6, 7]);
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(1),
+                MaterialId::new(2),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],
@@ -3114,6 +3337,8 @@ mod tests {
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(2),
+                MaterialId::new(2),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],
@@ -3146,6 +3371,8 @@ mod tests {
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(4),
+                MaterialId::new(2),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],
@@ -3166,6 +3393,8 @@ mod tests {
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(3),
+                MaterialId::new(2),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],

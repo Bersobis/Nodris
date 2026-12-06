@@ -172,6 +172,7 @@ mod tests {
         Section::new(
             crate::model::SectionId::new(2),
             "rod",
+            crate::model::MaterialId::new(1),
             0.01,
             0.0,
             0.0,

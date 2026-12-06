@@ -385,6 +385,7 @@ mod tests {
             .add_section(Section::new(
                 SectionId::new(4),
                 "IPE",
+                MaterialId::new(3),
                 0.01,
                 1.0e-5,
                 2.0e-5,
@@ -411,12 +412,16 @@ mod tests {
                     NodeId::new(3),
                     NodeId::new(4),
                 ],
+                MaterialId::new(3),
+                0.02,
                 AreaKind::Shell,
             ))
             .unwrap();
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(7),
+                MaterialId::new(3),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],
@@ -430,6 +435,8 @@ mod tests {
         model
             .add_patch(SplinePatch::unweighted(
                 PatchId::new(16),
+                MaterialId::new(3),
+                0.02,
                 1,
                 1,
                 vec![0.0, 0.0, 1.0, 1.0],

@@ -281,6 +281,7 @@ mod tests {
         let section = Section::new(
             SectionId::new(1),
             "reference",
+            crate::model::MaterialId::new(1),
             0.01,
             2.0e-5,
             3.0e-5,

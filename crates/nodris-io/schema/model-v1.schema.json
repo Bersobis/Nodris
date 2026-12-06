@@ -62,10 +62,11 @@
     "section": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "name", "area", "inertiaY", "inertiaZ", "torsionConstant", "warpingConstant"],
+      "required": ["id", "name", "material", "area", "inertiaY", "inertiaZ", "torsionConstant", "warpingConstant"],
       "properties": {
         "id": { "type": "integer", "minimum": 0 },
         "name": { "type": "string" },
+        "material": { "type": "integer", "minimum": 0 },
         "area": { "type": "number", "description": "m^2" },
         "inertiaY": { "type": "number", "description": "m^4" },
         "inertiaZ": { "type": "number", "description": "m^4" },
@@ -89,7 +90,7 @@
     "area": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "nodes", "kind"],
+      "required": ["id", "nodes", "material", "thickness", "kind"],
       "properties": {
         "id": { "type": "integer", "minimum": 0 },
         "nodes": {
@@ -98,15 +99,19 @@
           "maxItems": 4,
           "items": { "type": "integer", "minimum": 0 }
         },
+        "material": { "type": "integer", "minimum": 0 },
+        "thickness": { "type": "number", "description": "m" },
         "kind": { "type": "string", "enum": ["shell", "membrane", "plate"] }
       }
     },
     "patch": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "degreeU", "degreeV", "knotsU", "knotsV", "controlNet", "weights"],
+      "required": ["id", "material", "thickness", "degreeU", "degreeV", "knotsU", "knotsV", "controlNet", "weights"],
       "properties": {
         "id": { "type": "integer", "minimum": 0 },
+        "material": { "type": "integer", "minimum": 0 },
+        "thickness": { "type": "number", "description": "m" },
         "degreeU": { "type": "integer", "minimum": 1, "maximum": 255 },
         "degreeV": { "type": "integer", "minimum": 1, "maximum": 255 },
         "knotsU": { "type": "array", "minItems": 2, "items": { "type": "number" } },

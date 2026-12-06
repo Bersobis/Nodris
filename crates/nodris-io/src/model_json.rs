@@ -30,6 +30,7 @@ pub(crate) const MATERIAL_KEYS: &[&str] =
 pub(crate) const SECTION_KEYS: &[&str] = &[
     "id",
     "name",
+    "material",
     "area",
     "inertiaY",
     "inertiaZ",
@@ -37,9 +38,11 @@ pub(crate) const SECTION_KEYS: &[&str] = &[
     "warpingConstant",
 ];
 pub(crate) const MEMBER_KEYS: &[&str] = &["id", "start", "end", "section", "rotation", "kind"];
-pub(crate) const AREA_KEYS: &[&str] = &["id", "nodes", "kind"];
+pub(crate) const AREA_KEYS: &[&str] = &["id", "nodes", "material", "thickness", "kind"];
 pub(crate) const PATCH_KEYS: &[&str] = &[
     "id",
+    "material",
+    "thickness",
     "degreeU",
     "degreeV",
     "knotsU",
@@ -124,6 +127,7 @@ fn section_to_value(section: &Section) -> Result<Value, InterchangeError> {
     let mut object = Map::new();
     object.insert("id".into(), Value::from(section.id.get()));
     object.insert("name".into(), Value::from(section.name.clone()));
+    object.insert("material".into(), Value::from(section.material.get()));
     object.insert("area".into(), number("sections[].area", section.area)?);
     object.insert(
         "inertiaY".into(),
@@ -162,6 +166,11 @@ fn area_to_value(area: &Area) -> Result<Value, InterchangeError> {
     let mut object = Map::new();
     object.insert("id".into(), Value::from(area.id.get()));
     object.insert("nodes".into(), ids(&area.nodes.map(|node| node.get())));
+    object.insert("material".into(), Value::from(area.material.get()));
+    object.insert(
+        "thickness".into(),
+        number("areas[].thickness", area.thickness)?,
+    );
     object.insert("kind".into(), Value::from(area.kind.as_str()));
     Ok(Value::Object(object))
 }
@@ -169,6 +178,11 @@ fn area_to_value(area: &Area) -> Result<Value, InterchangeError> {
 fn patch_to_value(patch: &SplinePatch) -> Result<Value, InterchangeError> {
     let mut object = Map::new();
     object.insert("id".into(), Value::from(patch.id.get()));
+    object.insert("material".into(), Value::from(patch.material.get()));
+    object.insert(
+        "thickness".into(),
+        number("patches[].thickness", patch.thickness)?,
+    );
     object.insert("degreeU".into(), Value::from(patch.degree_u));
     object.insert("degreeV".into(), Value::from(patch.degree_v));
     object.insert(
@@ -635,6 +649,7 @@ fn read_section(
     Ok(Section::new(
         SectionId::new(u32_field(object, path, "id")?),
         str_field(object, path, "name")?,
+        MaterialId::new(u32_field(object, path, "material")?),
         f64_field(object, path, "area")?,
         f64_field(object, path, "inertiaY")?,
         f64_field(object, path, "inertiaZ")?,
@@ -687,6 +702,8 @@ fn read_area(
     Ok(Area::new(
         AreaId::new(u32_field(object, path, "id")?),
         nodes.map(NodeId::new),
+        MaterialId::new(u32_field(object, path, "material")?),
+        f64_field(object, path, "thickness")?,
         kind,
     ))
 }
@@ -706,6 +723,8 @@ fn read_patch(
         .collect();
     Ok(SplinePatch::new(
         PatchId::new(u32_field(object, path, "id")?),
+        MaterialId::new(u32_field(object, path, "material")?),
+        f64_field(object, path, "thickness")?,
         u8_field(object, path, "degreeU")?,
         u8_field(object, path, "degreeV")?,
         f64_list(field(object, path, "knotsU")?, &format!("{path}.knotsU"))?,

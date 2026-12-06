@@ -22,6 +22,7 @@ fn section() -> Section {
     Section::new(
         SectionId::new(2),
         "reference",
+        MaterialId::new(1),
         AREA,
         INERTIA,
         INERTIA,

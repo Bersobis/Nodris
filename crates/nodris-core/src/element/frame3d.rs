@@ -517,6 +517,7 @@ mod tests {
         crate::model::Section::new(
             crate::model::SectionId::new(2),
             "IPE",
+            crate::model::MaterialId::new(1),
             0.01,
             1.0e-5,
             2.0e-5,
