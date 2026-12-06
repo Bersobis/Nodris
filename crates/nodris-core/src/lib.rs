@@ -12,7 +12,8 @@
 //! on that model and maths, including the one six-DOF-per-node order.
 //! [`spline`] holds the B-spline spaces and patch geometry that the
 //! isogeometric elements build on. [`analysis`] turns the model into elements
-//! and numbers the equations.
+//! and numbers the equations. [`tie`] holds the mortar projection that joins
+//! two differently refined patch edges.
 //!
 //! The solver's guarantees and limits are recorded in
 //! `docs/SOLVER-GUARANTEES.md` at the workspace root.
@@ -25,6 +26,7 @@ pub mod element;
 pub mod math;
 pub mod model;
 pub mod spline;
+pub mod tie;
 pub mod units;
 
 pub use analysis::{
@@ -48,3 +50,4 @@ pub use model::{
     TieConstraint, ValidationIssue,
 };
 pub use spline::{BSplinePatch, BSplineSpace, PatchBasis, SplineError};
+pub use tie::{mortar_rows, TieError};

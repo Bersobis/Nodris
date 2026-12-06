@@ -81,6 +81,22 @@ impl BSplineSpace {
         knots.len().checked_sub(basis_count + 1)
     }
 
+    /// Non-empty knot spans, as `[start, end]` pairs.
+    ///
+    /// Integration over a spline space runs span by span: a single rule across
+    /// an interior knot would integrate a `C0` function as if it were smooth.
+    pub fn knot_spans(&self) -> Vec<(Real, Real)> {
+        let mut spans = Vec::new();
+        let mut start = self.knots[self.degree];
+        for &end in &self.knots[self.degree + 1..=self.n] {
+            if end > start {
+                spans.push((start, end));
+                start = end;
+            }
+        }
+        spans
+    }
+
     /// Polynomial degree.
     pub fn degree(&self) -> usize {
         self.degree

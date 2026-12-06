@@ -28,7 +28,7 @@ use super::shell4::plane_stress_matrix;
 use super::{Element, ElementError, InitialStress, ShellForces, DOF_PER_NODE};
 use crate::math::{Mat3, Real, Vec3};
 use crate::model::Material;
-use crate::spline::{BSplinePatch, BSplineSpace};
+use crate::spline::BSplinePatch;
 
 /// A tensor-product patch carrying membrane, bending and shear stiffness.
 #[derive(Clone, Debug)]
@@ -588,21 +588,6 @@ fn dot_row(row: &[Real], d: &[Real]) -> Real {
     row.iter().zip(d).map(|(a, b)| a * b).sum()
 }
 
-/// Non-empty knot spans of one direction, as `[start, end]` pairs.
-fn knot_spans(space: &BSplineSpace) -> Vec<(Real, Real)> {
-    let knots = space.knots();
-    let degree = space.degree();
-    let mut spans = Vec::new();
-    let mut start = knots[degree];
-    for &end in &knots[degree + 1..=space.n()] {
-        if end > start {
-            spans.push((start, end));
-            start = end;
-        }
-    }
-    spans
-}
-
 /// Gauss points over every knot span, with the parametric weight of each.
 ///
 /// A patch with interior knots is integrated span by span: a single rule over
@@ -611,8 +596,8 @@ fn knot_spans(space: &BSplineSpace) -> Vec<(Real, Real)> {
 fn quadrature(patch: &BSplinePatch, points_u: usize, points_v: usize) -> Vec<(Real, Real, Real)> {
     let (nodes_u, weights_u) = gauss_rule(points_u);
     let (nodes_v, weights_v) = gauss_rule(points_v);
-    let spans_u = knot_spans(patch.space_u());
-    let spans_v = knot_spans(patch.space_v());
+    let spans_u = patch.space_u().knot_spans();
+    let spans_v = patch.space_v().knot_spans();
     let mut points =
         Vec::with_capacity(spans_u.len() * spans_v.len() * nodes_u.len() * nodes_v.len());
     for &(u0, u1) in &spans_u {
