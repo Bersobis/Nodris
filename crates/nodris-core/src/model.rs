@@ -15,7 +15,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::math::Real;
+use crate::math::{Real, Vec3};
+use crate::spline::BSplinePatch;
 use crate::units::{area_from_mm2, inertia_from_mm4, stress_from_mpa, warping_from_mm6};
 
 /// Stable identity of a node in the model document.
@@ -567,6 +568,48 @@ pub enum PatchCoupling {
     Tied { tie: PatchTieId },
     /// The patches share control points that do not form one common edge.
     NeedTie { node: NodeId },
+}
+
+/// A coupling the model describes that geometry does not support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CouplingProblem {
+    /// Two patches meet along an edge, share no control point and declare no
+    /// tie, so each would be analysed as an independent structure.
+    UntiedSeam {
+        /// One patch.
+        first: PatchId,
+        /// The other patch.
+        second: PatchId,
+    },
+    /// A declared tie names two edges that are not the same curve.
+    TieNotASeam {
+        /// The tie.
+        tie: PatchTieId,
+        /// The master patch.
+        master: PatchId,
+        /// The slave patch.
+        slave: PatchId,
+    },
+}
+
+impl fmt::Display for CouplingProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UntiedSeam { first, second } => write!(
+                f,
+                "patches {} and {} meet along an edge but share no control point and declare no tie",
+                first.get(),
+                second.get()
+            ),
+            Self::TieNotASeam { tie, master, slave } => write!(
+                f,
+                "tie {} joins patches {} and {}, but no edge of the slave lies on an edge of the master",
+                tie.get(),
+                master.get(),
+                slave.get()
+            ),
+        }
+    }
 }
 
 /// One exact control-point constraint row produced by a tie.
@@ -1797,8 +1840,8 @@ impl Model {
     /// Finds member ends that coincide with patch edge control points.
     ///
     /// Only control-point coincidence is detected. A member end in the
-    /// interior of an edge curve needs spline evaluation and is out of scope
-    /// for the model layer.
+    /// interior of an edge curve needs spline evaluation and is derived by the
+    /// analysis layer instead.
     pub fn beam_couplings(&self) -> Vec<BeamCoupling> {
         let mut couplings = Vec::new();
         for member in &self.members {
@@ -1813,6 +1856,146 @@ impl Model {
             }
         }
         couplings
+    }
+
+    /// Spline geometry of a patch, from its control-net node coordinates.
+    ///
+    /// The document holds ids and the analysis needs points; this is the one
+    /// place that turns one into the other. `None` means the control net does
+    /// not define a surface, which [`Model::validate_references`] reports
+    /// first as a missing node or a malformed net.
+    pub fn patch_spline(&self, patch: &SplinePatch) -> Option<BSplinePatch> {
+        let index = self.index();
+        let mut net = Vec::with_capacity(patch.control_net.len());
+        for row in &patch.control_net {
+            let mut points = Vec::with_capacity(row.len());
+            for id in row {
+                let position = index.node(*id)?;
+                let node = &self.nodes[position];
+                points.push(Vec3::new(node.x, node.y, node.z));
+            }
+            net.push(points);
+        }
+        let weights: Vec<Real> = patch.weights.iter().flatten().copied().collect();
+        BSplinePatch::from_knots_weighted(
+            &net,
+            &weights,
+            patch.knots_u.clone(),
+            patch.knots_v.clone(),
+        )
+        .ok()
+    }
+
+    /// Size of the model, used to scale geometric tolerances.
+    fn characteristic_length(&self) -> Real {
+        let mut low = [Real::INFINITY; 3];
+        let mut high = [Real::NEG_INFINITY; 3];
+        for node in &self.nodes {
+            for (slot, value) in [node.x, node.y, node.z].iter().enumerate() {
+                low[slot] = low[slot].min(*value);
+                high[slot] = high[slot].max(*value);
+            }
+        }
+        if !low[0].is_finite() {
+            return 1.0;
+        }
+        let diagonal =
+            ((high[0] - low[0]).powi(2) + (high[1] - low[1]).powi(2) + (high[2] - low[2]).powi(2))
+                .sqrt();
+        diagonal.max(1.0)
+    }
+
+    /// Seams and ties that do not describe a coupling.
+    ///
+    /// Two things can go wrong that the id-based checks cannot see. Two patches
+    /// can meet along an edge while sharing no control point, which the seam
+    /// scan reads as "independent patches"; and a declared tie can name two
+    /// edges that are not the same curve. Both are found here, geometrically,
+    /// before an analysis runs. The first problem is enough to refuse, but the
+    /// whole list is returned so a report can show all of them.
+    pub fn patch_coupling_problems(&self) -> Vec<CouplingProblem> {
+        let mut problems = Vec::new();
+        let tolerance = 1.0e-6 * self.characteristic_length();
+        let geometry: Vec<Option<BSplinePatch>> = self
+            .patches
+            .iter()
+            .map(|patch| self.patch_spline(patch))
+            .collect();
+
+        for tie in &self.patch_ties {
+            let Some(master) = self
+                .patches
+                .iter()
+                .position(|patch| patch.id == tie.master)
+                .and_then(|position| geometry[position].as_ref())
+            else {
+                continue;
+            };
+            let Some(slave) = self
+                .patches
+                .iter()
+                .position(|patch| patch.id == tie.slave)
+                .and_then(|position| geometry[position].as_ref())
+            else {
+                continue;
+            };
+            let follows_a_seam = PatchEdge::ALL.iter().any(|&master_edge| {
+                PatchEdge::ALL.iter().any(|&slave_edge| {
+                    crate::tie::edge_lies_on(slave, slave_edge, master, master_edge, tolerance)
+                        .is_some()
+                })
+            });
+            if !follows_a_seam {
+                problems.push(CouplingProblem::TieNotASeam {
+                    tie: tie.id,
+                    master: tie.master,
+                    slave: tie.slave,
+                });
+            }
+        }
+
+        for first_position in 0..self.patches.len() {
+            for second_position in (first_position + 1)..self.patches.len() {
+                let first = &self.patches[first_position];
+                let second = &self.patches[second_position];
+                if self.patch_coupling(first.id, second.id).is_some() {
+                    continue;
+                }
+                let (Some(first_geometry), Some(second_geometry)) = (
+                    geometry[first_position].as_ref(),
+                    geometry[second_position].as_ref(),
+                ) else {
+                    continue;
+                };
+                let touching = PatchEdge::ALL.iter().any(|&first_edge| {
+                    PatchEdge::ALL.iter().any(|&second_edge| {
+                        crate::tie::edge_lies_on(
+                            first_geometry,
+                            first_edge,
+                            second_geometry,
+                            second_edge,
+                            tolerance,
+                        )
+                        .is_some()
+                            || crate::tie::edge_lies_on(
+                                second_geometry,
+                                second_edge,
+                                first_geometry,
+                                first_edge,
+                                tolerance,
+                            )
+                            .is_some()
+                    })
+                });
+                if touching {
+                    problems.push(CouplingProblem::UntiedSeam {
+                        first: first.id,
+                        second: second.id,
+                    });
+                }
+            }
+        }
+        problems
     }
 
     /// Builds exact control-point constraint rows from declared ties.

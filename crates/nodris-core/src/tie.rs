@@ -97,6 +97,33 @@ pub fn edge_weights(patch: &BSplinePatch, edge: PatchEdge, parameter: Real) -> V
     basis_values(edge_space(patch, edge), parameter)
 }
 
+/// The distance from a slave edge to the master edge, if every sampled point of
+/// the slave lies within `tolerance` of the master edge.
+///
+/// `None` means the slave edge leaves the master edge somewhere, so the two are
+/// not the same curve and cannot be a seam. A seam that is only partly covered
+/// still returns `Some`: this asks whether one edge lies on the other, not
+/// whether the two edges have the same extent.
+pub fn edge_lies_on(
+    slave: &BSplinePatch,
+    slave_edge: PatchEdge,
+    master: &BSplinePatch,
+    master_edge: PatchEdge,
+    tolerance: Real,
+) -> Option<Real> {
+    let mut worst: Real = 0.0;
+    for (start, end) in edge_space(slave, slave_edge).knot_spans() {
+        for step in 0..=PROJECTION_SAMPLES {
+            let t = start + (end - start) * step as Real / PROJECTION_SAMPLES as Real;
+            let point = point_on_edge(slave, slave_edge, t);
+            let parameter = project_on_edge(master, master_edge, point, tolerance)?;
+            let distance = (point_on_edge(master, master_edge, parameter) - point).norm();
+            worst = worst.max(distance);
+        }
+    }
+    Some(worst)
+}
+
 /// The parameter of the edge point closest to `target`, if that point is within
 /// `tolerance`.
 ///

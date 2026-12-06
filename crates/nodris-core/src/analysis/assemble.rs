@@ -18,10 +18,10 @@ use crate::element::{
 };
 use crate::math::{BandedMatrix, Real, SolveError, Vec3};
 use crate::model::{
-    AreaId, AreaKind, ElementKind, Material, MaterialId, MemberId, Model, ModelError, ModelIndex,
-    NodeId, ObjectKind, ObjectRef, PatchEdge, SectionId, SplinePatch,
+    AreaId, AreaKind, CouplingProblem, ElementKind, Material, MaterialId, MemberId, Model,
+    ModelError, ModelIndex, NodeId, ObjectKind, ObjectRef, PatchEdge, SectionId, SplinePatch,
 };
-use crate::spline::{BSplinePatch, SplineError};
+use crate::spline::BSplinePatch;
 use crate::tie::{edge_weights, project_on_edge};
 
 /// A diagonal at or below this fraction of the largest one counts as empty.
@@ -67,13 +67,6 @@ pub enum BuildError {
         /// The formulation's own error.
         source: ElementError,
     },
-    /// The patch geometry could not be rebuilt from its knot vectors.
-    Spline {
-        /// The patch.
-        owner: ObjectRef,
-        /// The spline error.
-        source: SplineError,
-    },
     /// The area asks for a behaviour the kernel does not implement yet.
     UnsupportedAreaKind {
         /// The area.
@@ -85,6 +78,16 @@ pub enum BuildError {
     Tie {
         /// The model's own diagnosis, which names the patches.
         source: ModelError,
+    },
+    /// The model describes a coupling that the geometry does not support.
+    Coupling {
+        /// The first problem found.
+        problem: CouplingProblem,
+    },
+    /// A patch control net does not define a surface.
+    PatchGeometry {
+        /// The patch.
+        owner: ObjectRef,
     },
 }
 
@@ -117,12 +120,6 @@ impl std::fmt::Display for BuildError {
                 owner.kind.as_str(),
                 owner.id.unwrap_or(0)
             ),
-            Self::Spline { owner, source } => write!(
-                f,
-                "{} {} is not a usable patch: {source}",
-                owner.kind.as_str(),
-                owner.id.unwrap_or(0)
-            ),
             Self::UnsupportedAreaKind { area, kind } => write!(
                 f,
                 "area {} is a {} area, and only a full shell is implemented",
@@ -130,6 +127,12 @@ impl std::fmt::Display for BuildError {
                 kind.as_str()
             ),
             Self::Tie { source } => write!(f, "the declared ties do not resolve: {source}"),
+            Self::Coupling { problem } => write!(f, "{problem}"),
+            Self::PatchGeometry { owner } => write!(
+                f,
+                "patch {} has no usable geometry: its control net does not define a surface",
+                owner.id.unwrap_or(0)
+            ),
         }
     }
 }
@@ -495,6 +498,12 @@ impl ElementSet {
     /// they take the next numbers, so an element that uses them is numbered
     /// like any other. Until a mesher exists the count is zero.
     pub fn with_mesh_nodes(model: &Model, mesh_nodes: usize) -> Result<Self, BuildError> {
+        // A seam or a tie that geometry does not support is refused before any
+        // element is built: two loose patches would otherwise solve to
+        // plausible numbers.
+        if let Some(problem) = model.patch_coupling_problems().first() {
+            return Err(BuildError::Coupling { problem: *problem });
+        }
         let index = model.index();
         let mut instances = Vec::new();
 
@@ -737,27 +746,19 @@ fn patch_geometry(
     patch: &SplinePatch,
 ) -> Result<(BSplinePatch, Vec<usize>), BuildError> {
     let owner = ObjectRef::new(ObjectKind::Patch, patch.id.get());
-    let mut net = Vec::with_capacity(patch.control_net.len());
     let mut nodes = Vec::with_capacity(patch.control_net.iter().map(Vec::len).sum());
     for row in &patch.control_net {
-        let mut points = Vec::with_capacity(row.len());
         for &id in row {
-            let node = index
-                .node(id)
-                .ok_or(BuildError::MissingNode { owner, node: id })?;
-            nodes.push(node);
-            points.push(node_position(model, node));
+            nodes.push(
+                index
+                    .node(id)
+                    .ok_or(BuildError::MissingNode { owner, node: id })?,
+            );
         }
-        net.push(points);
     }
-    let weights: Vec<Real> = patch.weights.iter().flatten().copied().collect();
-    let geometry = BSplinePatch::from_knots_weighted(
-        &net,
-        &weights,
-        patch.knots_u.clone(),
-        patch.knots_v.clone(),
-    )
-    .map_err(|source| BuildError::Spline { owner, source })?;
+    let geometry = model
+        .patch_spline(patch)
+        .ok_or(BuildError::PatchGeometry { owner })?;
     Ok((geometry, nodes))
 }
 
@@ -1550,9 +1551,19 @@ mod tests {
         assert_eq!(set.apply_supports(&model), 3 + DOF_PER_NODE);
     }
 
-    /// Two patches forming a strip, either sharing the seam control points or
-    /// duplicating them and declaring a tie.
-    fn strip_model(tied: bool) -> Model {
+    /// How the seam of the strip is built.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Seam {
+        /// Both patches share the seam control points.
+        Shared,
+        /// The seam is duplicated and a tie is declared.
+        Tied,
+        /// The seam is duplicated and nothing is declared.
+        Loose,
+    }
+
+    /// Two patches forming a strip, coupled the way `seam` says.
+    fn strip_model(seam: Seam) -> Model {
         let mut model = Model::new();
         model.add_material(material()).unwrap();
         for (id, x, y) in [
@@ -1585,8 +1596,10 @@ mod tests {
             .unwrap();
 
         // The second patch starts at the seam. A conforming model reuses nodes
-        // 3 and 4; a tied model duplicates them as 8 and 9.
-        let (seam_0, seam_1) = if tied {
+        // 3 and 4; the other two duplicate them as 8 and 9.
+        let (seam_0, seam_1) = if seam == Seam::Shared {
+            (NodeId::new(3), NodeId::new(4))
+        } else {
             model
                 .add_node(Node::new(NodeId::new(8), 1.0, 0.0, 0.0))
                 .unwrap();
@@ -1594,8 +1607,6 @@ mod tests {
                 .add_node(Node::new(NodeId::new(9), 1.0, 1.0, 0.0))
                 .unwrap();
             (NodeId::new(8), NodeId::new(9))
-        } else {
-            (NodeId::new(3), NodeId::new(4))
         };
         model
             .add_patch(SplinePatch::unweighted(
@@ -1609,7 +1620,7 @@ mod tests {
                 vec![vec![seam_0, seam_1], vec![NodeId::new(5), NodeId::new(6)]],
             ))
             .unwrap();
-        if tied {
+        if seam == Seam::Tied {
             model
                 .add_patch_tie(PatchTie::new(
                     PatchTieId::new(11),
@@ -1636,7 +1647,7 @@ mod tests {
     }
 
     fn strip_with_supports() -> Model {
-        let mut model = strip_model(false);
+        let mut model = strip_model(Seam::Shared);
         model
             .add_support_definition(SupportDefinition::new(
                 SupportDefinitionId::new(20),
@@ -1660,7 +1671,7 @@ mod tests {
     fn a_tied_strip_matches_a_conforming_strip() {
         let conforming = strip_with_supports();
 
-        let mut tied = strip_model(true);
+        let mut tied = strip_model(Seam::Tied);
         tied.add_support_definition(SupportDefinition::new(
             SupportDefinitionId::new(20),
             "FIXED",
@@ -1826,8 +1837,134 @@ mod tests {
     }
 
     #[test]
+    fn a_seam_that_shares_no_control_point_is_refused() {
+        let model = strip_model(Seam::Loose);
+        assert_eq!(
+            model.patch_coupling_problems(),
+            [CouplingProblem::UntiedSeam {
+                first: PatchId::new(7),
+                second: PatchId::new(10),
+            }]
+        );
+        assert!(matches!(
+            ElementSet::build(&model).err(),
+            Some(BuildError::Coupling {
+                problem: CouplingProblem::UntiedSeam { .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn a_t_junction_without_a_tie_is_refused() {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        for (id, x, y) in [
+            (1, 0.0, 0.0),
+            (2, 1.0, 0.0),
+            (3, 2.0, 0.0),
+            (4, 0.0, 1.0),
+            (5, 1.0, 1.0),
+            (6, 2.0, 1.0),
+            (7, 0.0, -1.0),
+            (8, 1.0, -1.0),
+        ] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, y, 0.0))
+                .unwrap();
+        }
+        let knots = vec![0.0, 0.0, 1.0, 1.0];
+        let quadratic = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        model
+            .add_patch(SplinePatch::unweighted(
+                PatchId::new(20),
+                MaterialId::new(1),
+                0.02,
+                1,
+                2,
+                knots.clone(),
+                quadratic,
+                vec![
+                    vec![NodeId::new(1), NodeId::new(2), NodeId::new(3)],
+                    vec![NodeId::new(4), NodeId::new(5), NodeId::new(6)],
+                ],
+            ))
+            .unwrap();
+        model
+            .add_patch(SplinePatch::unweighted(
+                PatchId::new(21),
+                MaterialId::new(1),
+                0.02,
+                1,
+                1,
+                knots.clone(),
+                knots,
+                vec![
+                    vec![NodeId::new(1), NodeId::new(2)],
+                    vec![NodeId::new(7), NodeId::new(8)],
+                ],
+            ))
+            .unwrap();
+        let error = ElementSet::build(&model).err();
+        assert!(
+            matches!(
+                error,
+                Some(BuildError::Tie {
+                    source: ModelError::TJunctionWithoutTie { .. }
+                })
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_tie_that_does_not_follow_a_seam_is_refused() {
+        let mut model = strip_model(Seam::Tied);
+        // Move the slave patch a metre away from the master edge, so the tie
+        // names two edges that are not one curve.
+        let mut moved = Model::new();
+        for node in model.nodes() {
+            let node = if node.id == NodeId::new(8) || node.id == NodeId::new(9) {
+                Node::new(node.id, node.x + 1.0, node.y, node.z)
+            } else {
+                *node
+            };
+            moved.add_node(node).unwrap();
+        }
+        for material in model.materials() {
+            moved.add_material(material.clone()).unwrap();
+        }
+        for patch in model.patches() {
+            moved.add_patch(patch.clone()).unwrap();
+        }
+        for tie in model.patch_ties() {
+            moved.add_patch_tie(*tie).unwrap();
+        }
+        model = moved;
+
+        assert_eq!(
+            model.patch_coupling_problems(),
+            [CouplingProblem::TieNotASeam {
+                tie: PatchTieId::new(11),
+                master: PatchId::new(7),
+                slave: PatchId::new(10),
+            }]
+        );
+        assert!(matches!(
+            ElementSet::build(&model).err(),
+            Some(BuildError::Coupling {
+                problem: CouplingProblem::TieNotASeam { .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn a_conforming_strip_has_no_coupling_problem() {
+        assert!(strip_with_supports().patch_coupling_problems().is_empty());
+    }
+
+    #[test]
     fn a_tie_chain_that_closes_on_itself_is_refused() {
-        let mut model = strip_model(true);
+        let mut model = strip_model(Seam::Tied);
         // A second tie in the other direction makes each seam node follow
         // itself through the other patch.
         model

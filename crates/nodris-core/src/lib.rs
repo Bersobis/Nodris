@@ -43,10 +43,10 @@ pub use math::{
 };
 pub use model::{
     Area, AreaId, AreaKind, AreaLoad, BeamCoupling, BeamEnd, Combination, CombinationId,
-    ElementKind, Load, LoadCase, LoadCaseId, Material, MaterialId, Member, MemberId, Model,
-    ModelError, ModelIndex, NodalLoad, Node, NodeId, ObjectKind, ObjectRef, PatchCoupling,
-    PatchDirection, PatchEdge, PatchId, PatchLoad, PatchTie, PatchTieId, Restraints, Section,
-    SectionId, Severity, SplinePatch, Support, SupportDefinition, SupportDefinitionId,
+    CouplingProblem, ElementKind, Load, LoadCase, LoadCaseId, Material, MaterialId, Member,
+    MemberId, Model, ModelError, ModelIndex, NodalLoad, Node, NodeId, ObjectKind, ObjectRef,
+    PatchCoupling, PatchDirection, PatchEdge, PatchId, PatchLoad, PatchTie, PatchTieId, Restraints,
+    Section, SectionId, Severity, SplinePatch, Support, SupportDefinition, SupportDefinitionId,
     TieConstraint, ValidationIssue,
 };
 pub use spline::{BSplinePatch, BSplineSpace, PatchBasis, SplineError};
