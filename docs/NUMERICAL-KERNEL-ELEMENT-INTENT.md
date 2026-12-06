@@ -141,9 +141,9 @@ against `nx`, `ny` and `nxy`; the drilling rotation carries no term.
 ## What the contract does not cover
 
 - The shell carries membrane, Mindlin bending and a transverse geometric
-  stiffness. The isogeometric patch arrives in a later step of Phase 4 and
-  reuses this degree-of-freedom order, so that ties and loads can be shared
-  between the formulations.
+  stiffness. The isogeometric patch reuses this degree-of-freedom order, so
+  ties, loads and result post-processing are shared between the two. Their own
+  conventions are in [Shell and IGA formulations](SHELL_ELEMENT.md).
 - The assembler does not exist yet. Numbering, restraints and the deactivation
   of zero-diagonal degrees of freedom are its job.
 - Strong-axis bending and warping are not modelled. The section carries a

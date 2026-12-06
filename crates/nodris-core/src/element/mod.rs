@@ -12,6 +12,11 @@
 //! conventions for end forces and the meaning of a `None` geometric
 //! stiffness, is written down in
 //! [NUMERICAL-KERNEL-ELEMENT-INTENT.md](https://github.com/Bersobis/Nodris/blob/main/docs/NUMERICAL-KERNEL-ELEMENT-INTENT.md).
+//!
+//! The two area formulations, with their own axes, the MITC4 assumed shear
+//! field, the selective reduced integration of the patch and the
+//! initial-stress matrix, are documented in
+//! [SHELL_ELEMENT.md](https://github.com/Bersobis/Nodris/blob/main/docs/SHELL_ELEMENT.md).
 
 use std::fmt;
 

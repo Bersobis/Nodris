@@ -22,6 +22,7 @@ model yet.
 | [Academic and Tehnical Knowledge Base](<Academic and Tehnical Knowledge Base/Index.md>) | study notes behind the kernel, one per concept, with the source catalogue |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | layering, crate boundaries and the reasons for them |
 | [docs/NUMERICAL-KERNEL-ELEMENT-INTENT.md](docs/NUMERICAL-KERNEL-ELEMENT-INTENT.md) | degrees of freedom, local axes and sign conventions of an element |
+| [docs/SHELL_ELEMENT.md](docs/SHELL_ELEMENT.md) | shell and isogeometric patch: axes, shear field, geometric stiffness, limits |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | commit and review conventions |
 
 ## Building
