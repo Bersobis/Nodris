@@ -18,5 +18,5 @@ mod assemble;
 
 pub use assemble::{
     assemble_stiffness, bandwidth_of, internal_forces, reactions, solve, BuildError,
-    ElementInstance, ElementSet, EquationMap, SolveFailure, StiffnessMatrix, TieRows,
+    ElementInstance, ElementSet, EquationMap, SolveFailure, StiffnessMatrix, TieKind, TieRows,
 };

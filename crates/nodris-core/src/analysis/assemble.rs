@@ -19,9 +19,10 @@ use crate::element::{
 use crate::math::{BandedMatrix, Real, SolveError, Vec3};
 use crate::model::{
     AreaId, AreaKind, ElementKind, Material, MaterialId, MemberId, Model, ModelError, ModelIndex,
-    NodeId, ObjectKind, ObjectRef, SectionId,
+    NodeId, ObjectKind, ObjectRef, PatchEdge, SectionId, SplinePatch,
 };
 use crate::spline::{BSplinePatch, SplineError};
+use crate::tie::{edge_weights, project_on_edge};
 
 /// A diagonal at or below this fraction of the largest one counts as empty.
 ///
@@ -153,6 +154,23 @@ impl ElementInstance {
     }
 }
 
+/// Why a degree of freedom follows its masters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TieKind {
+    /// A tie the model declares between two patch edges.
+    PatchToPatch,
+    /// A member end that lies on a patch edge without being one of its control
+    /// points, so the end follows the edge field at that point.
+    PatchToBeam,
+}
+
+/// One tied degree of freedom: its masters, and why it is tied.
+#[derive(Clone, Debug)]
+struct TieEntry {
+    masters: Vec<(usize, Real)>,
+    kind: TieKind,
+}
+
 /// The slave-to-master expansion of the tied degrees of freedom.
 ///
 /// A tie says that a slave node follows its masters: `u_slave = Σ w_m u_m`,
@@ -162,21 +180,27 @@ impl ElementInstance {
 /// cannot be honoured in one place and forgotten in another.
 #[derive(Clone, Debug, Default)]
 pub struct TieRows {
-    /// Masters and weights of each tied degree of freedom, indexed by global
+    /// Masters and kind of each tied degree of freedom, indexed by global
     /// degree of freedom. An untied degree of freedom has no entry.
-    weights: Vec<Option<Vec<(usize, Real)>>>,
+    weights: Vec<Option<TieEntry>>,
 }
 
 impl TieRows {
-    /// Reads the declared patch ties out of the model.
+    /// Reads the declared patch ties and the derived member-end ties out of the
+    /// model.
     ///
     /// A master that is itself tied is replaced by its own masters, so the
     /// table always ends at degrees of freedom that are free or restrained. A
     /// chain that closes on itself has no solution and is refused.
+    ///
+    /// A declared tie wins over a derived one: a member end that is also a
+    /// slave of a declared tie keeps the declared constraint, because that is
+    /// the one the user wrote down.
     pub fn from_model(model: &Model) -> Result<Self, ModelError> {
         let index = model.index();
-        let mut raw: Vec<Option<Vec<(usize, Real)>>> =
-            vec![None; model.nodes().len() * DOF_PER_NODE];
+        let dof_count = model.nodes().len() * DOF_PER_NODE;
+        let mut raw: Vec<Option<TieEntry>> = vec![None; dof_count];
+
         for constraint in model.tie_constraints()? {
             let Some(slave) = index.node(constraint.slave) else {
                 continue;
@@ -188,12 +212,22 @@ impl TieRows {
                 .filter_map(|(&node, &weight)| index.node(node).map(|position| (position, weight)))
                 .collect();
             for component in 0..DOF_PER_NODE {
-                raw[slave * DOF_PER_NODE + component] = Some(
-                    masters
+                raw[slave * DOF_PER_NODE + component] = Some(TieEntry {
+                    masters: masters
                         .iter()
                         .map(|&(position, weight)| (position * DOF_PER_NODE + component, weight))
                         .collect(),
-                );
+                    kind: TieKind::PatchToPatch,
+                });
+            }
+        }
+
+        for (dof, masters) in beam_ties(model) {
+            if raw[dof].is_none() {
+                raw[dof] = Some(TieEntry {
+                    masters,
+                    kind: TieKind::PatchToBeam,
+                });
             }
         }
 
@@ -217,12 +251,23 @@ impl TieRows {
     /// `None` means the degree of freedom is not tied, which is different from
     /// a tie whose masters all happen to be restrained.
     pub fn weights(&self, dof: usize) -> Option<&[(usize, Real)]> {
-        self.weights.get(dof).and_then(Option::as_deref)
+        self.weights
+            .get(dof)
+            .and_then(Option::as_ref)
+            .map(|entry| entry.masters.as_slice())
+    }
+
+    /// Why a degree of freedom is tied, if it is.
+    pub fn kind(&self, dof: usize) -> Option<TieKind> {
+        self.weights
+            .get(dof)
+            .and_then(Option::as_ref)
+            .map(|entry| entry.kind)
     }
 
     /// True when the degree of freedom is a slave.
     pub fn is_tied(&self, dof: usize) -> bool {
-        self.weights(dof).is_some()
+        self.weights.get(dof).is_some_and(Option::is_some)
     }
 
     /// Number of tied degrees of freedom.
@@ -241,24 +286,94 @@ impl TieRows {
 /// Returns the degree of freedom that closes a cycle, if the chain does.
 fn resolve_chain(
     dof: usize,
-    raw: &[Option<Vec<(usize, Real)>>],
+    raw: &[Option<TieEntry>],
     path: &mut Vec<usize>,
-) -> Result<Vec<(usize, Real)>, usize> {
-    let Some(masters) = raw[dof].as_deref() else {
-        return Ok(vec![(dof, 1.0)]);
+) -> Result<TieEntry, usize> {
+    let Some(entry) = raw[dof].as_ref() else {
+        return Ok(TieEntry {
+            masters: vec![(dof, 1.0)],
+            kind: TieKind::PatchToPatch,
+        });
     };
     if path.contains(&dof) {
         return Err(dof);
     }
     path.push(dof);
-    let mut resolved = Vec::new();
-    for &(master, weight) in masters {
-        for (end, end_weight) in resolve_chain(master, raw, path)? {
-            resolved.push((end, weight * end_weight));
+    let mut masters = Vec::new();
+    for &(master, weight) in &entry.masters {
+        for (end, end_weight) in resolve_chain(master, raw, path)?.masters {
+            masters.push((end, weight * end_weight));
         }
     }
     path.pop();
-    Ok(resolved)
+    Ok(TieEntry {
+        masters,
+        kind: entry.kind,
+    })
+}
+
+/// Member ends that lie on a patch edge without being one of its control
+/// points, with the weights that follow from the edge basis.
+///
+/// An end that coincides with a control point needs no tie: the member and the
+/// patch already share that node's degrees of freedom.
+fn beam_ties(model: &Model) -> Vec<(usize, Vec<(usize, Real)>)> {
+    let index = model.index();
+    let mut ties = Vec::new();
+    for member in model.members() {
+        for node in [member.start, member.end] {
+            let Some(position) = index.node(node) else {
+                continue;
+            };
+            let target = node_position(model, position);
+            // A millimetre-scale model and a metre-scale one both need a
+            // tolerance relative to the coordinates involved.
+            let tolerance = 1.0e-9 * (1.0 + target.norm());
+            let Some(masters) = edge_masters(model, &index, node, target, tolerance) else {
+                continue;
+            };
+            for component in 0..DOF_PER_NODE {
+                ties.push((
+                    position * DOF_PER_NODE + component,
+                    masters
+                        .iter()
+                        .map(|&(master, weight)| (master * DOF_PER_NODE + component, weight))
+                        .collect(),
+                ));
+            }
+        }
+    }
+    ties
+}
+
+/// Masters and weights of a node that lies on some patch edge.
+fn edge_masters(
+    model: &Model,
+    index: &ModelIndex,
+    node: NodeId,
+    target: Vec3,
+    tolerance: Real,
+) -> Option<Vec<(usize, Real)>> {
+    for patch in model.patches() {
+        let (geometry, _) = patch_geometry(model, index, patch).ok()?;
+        for edge in PatchEdge::ALL {
+            let nodes = patch.edge_nodes(edge);
+            if nodes.is_empty() || nodes.contains(&node) {
+                continue;
+            }
+            let Some(parameter) = project_on_edge(&geometry, edge, target, tolerance) else {
+                continue;
+            };
+            let weights = edge_weights(&geometry, edge, parameter);
+            let masters: Vec<(usize, Real)> = nodes
+                .iter()
+                .zip(&weights)
+                .filter_map(|(&id, &weight)| index.node(id).map(|position| (position, weight)))
+                .collect();
+            return Some(masters);
+        }
+    }
+    None
 }
 
 /// Maps every global degree of freedom to an equation number, or to nothing.
@@ -469,27 +584,7 @@ impl ElementSet {
 
         for patch in model.patches() {
             let owner = ObjectRef::new(ObjectKind::Patch, patch.id.get());
-            let mut net = Vec::with_capacity(patch.control_net.len());
-            let mut nodes = Vec::with_capacity(patch.control_net.iter().map(Vec::len).sum());
-            for row in &patch.control_net {
-                let mut points = Vec::with_capacity(row.len());
-                for &id in row {
-                    let node = index
-                        .node(id)
-                        .ok_or(BuildError::MissingNode { owner, node: id })?;
-                    nodes.push(node);
-                    points.push(node_position(model, node));
-                }
-                net.push(points);
-            }
-            let weights: Vec<Real> = patch.weights.iter().flatten().copied().collect();
-            let geometry = BSplinePatch::from_knots_weighted(
-                &net,
-                &weights,
-                patch.knots_u.clone(),
-                patch.knots_v.clone(),
-            )
-            .map_err(|source| BuildError::Spline { owner, source })?;
+            let (geometry, nodes) = patch_geometry(model, &index, patch)?;
             let material = material_of(model, &index, patch.material, owner)?;
             let element = IgaPatchElement::new(geometry, patch.thickness, material, &nodes)
                 .map_err(|source| BuildError::Element { owner, source })?;
@@ -630,6 +725,40 @@ impl ElementSet {
 fn node_position(model: &Model, node: usize) -> Vec3 {
     let node = &model.nodes()[node];
     Vec3::new(node.x, node.y, node.z)
+}
+
+/// Spline geometry of a patch, with the model positions of its control points.
+///
+/// The net is read here rather than in the model so the document keeps holding
+/// ids and the analysis keeps owning geometry.
+fn patch_geometry(
+    model: &Model,
+    index: &ModelIndex,
+    patch: &SplinePatch,
+) -> Result<(BSplinePatch, Vec<usize>), BuildError> {
+    let owner = ObjectRef::new(ObjectKind::Patch, patch.id.get());
+    let mut net = Vec::with_capacity(patch.control_net.len());
+    let mut nodes = Vec::with_capacity(patch.control_net.iter().map(Vec::len).sum());
+    for row in &patch.control_net {
+        let mut points = Vec::with_capacity(row.len());
+        for &id in row {
+            let node = index
+                .node(id)
+                .ok_or(BuildError::MissingNode { owner, node: id })?;
+            nodes.push(node);
+            points.push(node_position(model, node));
+        }
+        net.push(points);
+    }
+    let weights: Vec<Real> = patch.weights.iter().flatten().copied().collect();
+    let geometry = BSplinePatch::from_knots_weighted(
+        &net,
+        &weights,
+        patch.knots_u.clone(),
+        patch.knots_v.clone(),
+    )
+    .map_err(|source| BuildError::Spline { owner, source })?;
+    Ok((geometry, nodes))
 }
 
 /// The assembled stiffness of an element set, in banded storage.
@@ -1601,6 +1730,99 @@ mod tests {
             .map(|node| reaction[node * DOF_PER_NODE + 2])
             .sum();
         assert!((vertical + 2.0).abs() < 1.0e-9, "{reaction:?}");
+    }
+
+    /// A patch with a truss hanging off the middle of one edge, where no
+    /// control point sits.
+    fn hanging_member_model() -> Model {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, x, y) in [(1, 0.0, 0.0), (2, 0.0, 2.0), (3, 2.0, 0.0), (4, 2.0, 2.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, y, 0.0))
+                .unwrap();
+        }
+        model
+            .add_node(Node::new(NodeId::new(5), 0.0, 1.0, 0.0))
+            .unwrap();
+        model
+            .add_node(Node::new(NodeId::new(6), -2.0, 1.0, 0.0))
+            .unwrap();
+        let knots = vec![0.0, 0.0, 1.0, 1.0];
+        model
+            .add_patch(SplinePatch::unweighted(
+                PatchId::new(7),
+                MaterialId::new(1),
+                0.02,
+                1,
+                1,
+                knots.clone(),
+                knots,
+                vec![
+                    vec![NodeId::new(1), NodeId::new(2)],
+                    vec![NodeId::new(3), NodeId::new(4)],
+                ],
+            ))
+            .unwrap();
+        model
+            .add_member(Member::new(
+                MemberId::new(8),
+                NodeId::new(5),
+                NodeId::new(6),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Truss,
+            ))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(9),
+                "FIXED",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        for node in [3, 4] {
+            model
+                .add_support(Support::new(NodeId::new(node), SupportDefinitionId::new(9)))
+                .unwrap();
+        }
+        model.apply_supports().unwrap();
+        model
+    }
+
+    #[test]
+    fn a_hanging_member_load_reaches_the_patch_support() {
+        let model = hanging_member_model();
+        let mut set = ElementSet::build(&model).expect("a valid hanging member");
+        set.apply_supports(&model);
+
+        // Node 5 is the fifth node, so its first degree of freedom is 4 * 6.
+        let slave = 4 * DOF_PER_NODE;
+        assert_eq!(set.ties().kind(slave), Some(TieKind::PatchToBeam));
+        let weights = set.ties().weights(slave).expect("node 5 is tied");
+        assert_eq!(weights.len(), 2);
+        for &(master, weight) in weights {
+            let expected = if master == 0 || master == DOF_PER_NODE {
+                0.5
+            } else {
+                0.0
+            };
+            assert!((weight - expected).abs() < 1.0e-12, "{weights:?}");
+        }
+
+        let mut load = vec![0.0; set.dof_count()];
+        load[5 * DOF_PER_NODE] = -10.0;
+        let displacement = solve(&set, assemble_stiffness(&set), &load).expect("the model solves");
+        let reaction = reactions(&set, &displacement, &load);
+
+        // The pull leaves through the two held corners.
+        let along_x: Real = (0..set.node_count())
+            .map(|node| reaction[node * DOF_PER_NODE])
+            .sum();
+        assert!((along_x - 10.0).abs() < 1.0e-6, "{reaction:?}");
+        // The tie carried it: the hanging node moved with the edge.
+        assert!(displacement[slave].abs() > 1.0e-9, "{displacement:?}");
     }
 
     #[test]

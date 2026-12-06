@@ -31,7 +31,7 @@ pub mod units;
 
 pub use analysis::{
     assemble_stiffness, bandwidth_of, internal_forces, reactions, solve, BuildError,
-    ElementInstance, ElementSet, EquationMap, SolveFailure, StiffnessMatrix, TieRows,
+    ElementInstance, ElementSet, EquationMap, SolveFailure, StiffnessMatrix, TieKind, TieRows,
 };
 pub use element::{
     end_forces, local_axes, local_frame_stiffness, member_dofs, node_dofs, to_global, Element,

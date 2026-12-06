@@ -83,6 +83,45 @@ const GAUSS: [(Real, Real); 4] = [
 /// How many Newton steps the edge inversion may take.
 const INVERSION_STEPS: usize = 40;
 
+/// Samples per knot span in the coarse scan that starts an edge projection.
+const PROJECTION_SAMPLES: usize = 8;
+
+/// The weights of an edge's control points at a parametric point.
+///
+/// The values follow the edge's own basis order, which is the order
+/// [`SplinePatch::edge_nodes`] returns for the same edge, so the two can be
+/// zipped into node weights.
+///
+/// [`SplinePatch::edge_nodes`]: crate::model::SplinePatch::edge_nodes
+pub fn edge_weights(patch: &BSplinePatch, edge: PatchEdge, parameter: Real) -> Vec<Real> {
+    basis_values(edge_space(patch, edge), parameter)
+}
+
+/// The parameter of the edge point closest to `target`, if that point is within
+/// `tolerance`.
+///
+/// A coarse scan over every knot span starts the search, so a member end near
+/// but not on the edge is found even when Newton's method alone would wander to
+/// a different part of the curve.
+pub fn project_on_edge(
+    patch: &BSplinePatch,
+    edge: PatchEdge,
+    target: Vec3,
+    tolerance: Real,
+) -> Option<Real> {
+    let mut closest = (Real::INFINITY, 0.0);
+    for (start, end) in edge_space(patch, edge).knot_spans() {
+        for step in 0..=PROJECTION_SAMPLES {
+            let t = start + (end - start) * step as Real / PROJECTION_SAMPLES as Real;
+            let distance = (point_on_edge(patch, edge, t) - target).norm();
+            if distance < closest.0 {
+                closest = (distance, t);
+            }
+        }
+    }
+    invert_edge_from(patch, edge, target, closest.1, tolerance).ok()
+}
+
 /// The mortar map `W = M⁻¹ C` for one seam.
 ///
 /// `rows[i][j]` is the weight of master edge basis function `j` in the value of
@@ -183,7 +222,19 @@ fn invert_edge(
     tolerance: Real,
 ) -> Result<Real, TieError> {
     let (start, end) = edge_space(master, edge).domain();
-    let mut eta = 0.5 * (start + end);
+    invert_edge_from(master, edge, target, 0.5 * (start + end), tolerance)
+}
+
+/// Newton inversion from a given starting parameter.
+fn invert_edge_from(
+    master: &BSplinePatch,
+    edge: PatchEdge,
+    target: Vec3,
+    start: Real,
+    tolerance: Real,
+) -> Result<Real, TieError> {
+    let (first, last) = edge_space(master, edge).domain();
+    let mut eta = start.clamp(first, last);
     for _ in 0..INVERSION_STEPS {
         let residual = point_on_edge(master, edge, eta) - target;
         if residual.norm() <= tolerance {
@@ -195,7 +246,7 @@ fn invert_edge(
             break;
         }
         let step = residual.dot(tangent) / slope;
-        let next = (eta - step).clamp(start, end);
+        let next = (eta - step).clamp(first, last);
         if (next - eta).abs() <= Real::EPSILON {
             break;
         }
@@ -367,6 +418,32 @@ mod tests {
                 assert!((weight - expected).abs() < 1.0e-10, "{rows:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_point_on_an_edge_projects_to_its_parameter() {
+        let (master, _) = refined_pair();
+        // The master edge runs from (1, 0) to (1, 2), so its midpoint is
+        // (1, 1).
+        let parameter =
+            project_on_edge(&master, PatchEdge::Xi1, Vec3::new(1.0, 1.0, 0.0), TOLERANCE)
+                .expect("the midpoint lies on the edge");
+        assert!((parameter - 0.5).abs() < 1.0e-12, "{parameter}");
+
+        let weights = edge_weights(&master, PatchEdge::Xi1, parameter);
+        let expected = [0.25, 0.5, 0.25];
+        for (weight, want) in weights.iter().zip(expected) {
+            assert!((weight - want).abs() < 1.0e-12, "{weights:?}");
+        }
+    }
+
+    #[test]
+    fn a_point_off_the_edge_does_not_project() {
+        let (master, _) = refined_pair();
+        assert_eq!(
+            project_on_edge(&master, PatchEdge::Xi1, Vec3::new(1.5, 1.0, 0.0), TOLERANCE),
+            None
+        );
     }
 
     #[test]
