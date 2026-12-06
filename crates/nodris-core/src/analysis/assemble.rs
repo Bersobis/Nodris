@@ -18,8 +18,8 @@ use crate::element::{
 };
 use crate::math::{BandedMatrix, Real, SolveError, Vec3};
 use crate::model::{
-    AreaId, AreaKind, ElementKind, Material, MaterialId, MemberId, Model, ModelIndex, NodeId,
-    ObjectKind, ObjectRef, SectionId,
+    AreaId, AreaKind, ElementKind, Material, MaterialId, MemberId, Model, ModelError, ModelIndex,
+    NodeId, ObjectKind, ObjectRef, SectionId,
 };
 use crate::spline::{BSplinePatch, SplineError};
 
@@ -80,6 +80,11 @@ pub enum BuildError {
         /// The kind it asked for.
         kind: AreaKind,
     },
+    /// The declared ties do not resolve into a usable constraint set.
+    Tie {
+        /// The model's own diagnosis, which names the patches.
+        source: ModelError,
+    },
 }
 
 impl std::fmt::Display for BuildError {
@@ -123,6 +128,7 @@ impl std::fmt::Display for BuildError {
                 area.get(),
                 kind.as_str()
             ),
+            Self::Tie { source } => write!(f, "the declared ties do not resolve: {source}"),
         }
     }
 }
@@ -147,6 +153,114 @@ impl ElementInstance {
     }
 }
 
+/// The slave-to-master expansion of the tied degrees of freedom.
+///
+/// A tie says that a slave node follows its masters: `u_slave = Σ w_m u_m`,
+/// applied to all six components of the node. The slave therefore has no
+/// unknown of its own, and everything it carries is redistributed onto the
+/// masters. One table serves stiffness, loads and reaction recovery, so a tie
+/// cannot be honoured in one place and forgotten in another.
+#[derive(Clone, Debug, Default)]
+pub struct TieRows {
+    /// Masters and weights of each tied degree of freedom, indexed by global
+    /// degree of freedom. An untied degree of freedom has no entry.
+    weights: Vec<Option<Vec<(usize, Real)>>>,
+}
+
+impl TieRows {
+    /// Reads the declared patch ties out of the model.
+    ///
+    /// A master that is itself tied is replaced by its own masters, so the
+    /// table always ends at degrees of freedom that are free or restrained. A
+    /// chain that closes on itself has no solution and is refused.
+    pub fn from_model(model: &Model) -> Result<Self, ModelError> {
+        let index = model.index();
+        let mut raw: Vec<Option<Vec<(usize, Real)>>> =
+            vec![None; model.nodes().len() * DOF_PER_NODE];
+        for constraint in model.tie_constraints()? {
+            let Some(slave) = index.node(constraint.slave) else {
+                continue;
+            };
+            let masters: Vec<(usize, Real)> = constraint
+                .masters
+                .iter()
+                .zip(&constraint.weights)
+                .filter_map(|(&node, &weight)| index.node(node).map(|position| (position, weight)))
+                .collect();
+            for component in 0..DOF_PER_NODE {
+                raw[slave * DOF_PER_NODE + component] = Some(
+                    masters
+                        .iter()
+                        .map(|&(position, weight)| (position * DOF_PER_NODE + component, weight))
+                        .collect(),
+                );
+            }
+        }
+
+        let mut weights = raw.clone();
+        for dof in 0..raw.len() {
+            if raw[dof].is_none() {
+                continue;
+            }
+            let mut path = Vec::new();
+            weights[dof] = Some(resolve_chain(dof, &raw, &mut path).map_err(|cyclic| {
+                ModelError::TieCycle {
+                    node: model.nodes()[cyclic / DOF_PER_NODE].id,
+                }
+            })?);
+        }
+        Ok(Self { weights })
+    }
+
+    /// Masters and weights of a tied degree of freedom, in global DOF space.
+    ///
+    /// `None` means the degree of freedom is not tied, which is different from
+    /// a tie whose masters all happen to be restrained.
+    pub fn weights(&self, dof: usize) -> Option<&[(usize, Real)]> {
+        self.weights.get(dof).and_then(Option::as_deref)
+    }
+
+    /// True when the degree of freedom is a slave.
+    pub fn is_tied(&self, dof: usize) -> bool {
+        self.weights(dof).is_some()
+    }
+
+    /// Number of tied degrees of freedom.
+    pub fn len(&self) -> usize {
+        self.weights.iter().filter(|entry| entry.is_some()).count()
+    }
+
+    /// True when no degree of freedom is tied.
+    pub fn is_empty(&self) -> bool {
+        self.weights.iter().all(Option::is_none)
+    }
+}
+
+/// Substitutes tied masters until a degree of freedom reaches untied ones.
+///
+/// Returns the degree of freedom that closes a cycle, if the chain does.
+fn resolve_chain(
+    dof: usize,
+    raw: &[Option<Vec<(usize, Real)>>],
+    path: &mut Vec<usize>,
+) -> Result<Vec<(usize, Real)>, usize> {
+    let Some(masters) = raw[dof].as_deref() else {
+        return Ok(vec![(dof, 1.0)]);
+    };
+    if path.contains(&dof) {
+        return Err(dof);
+    }
+    path.push(dof);
+    let mut resolved = Vec::new();
+    for &(master, weight) in masters {
+        for (end, end_weight) in resolve_chain(master, raw, path)? {
+            resolved.push((end, weight * end_weight));
+        }
+    }
+    path.pop();
+    Ok(resolved)
+}
+
 /// Maps every global degree of freedom to an equation number, or to nothing.
 ///
 /// A degree of freedom with no equation is restrained or carries no stiffness,
@@ -168,19 +282,26 @@ impl EquationMap {
         }
     }
 
-    /// Numbers the degrees of freedom that are neither restrained nor empty.
+    /// Numbers the degrees of freedom that are neither held, tied nor empty.
     ///
-    /// `restrained` is indexed by global degree of freedom, and `diagonal`
-    /// holds the assembled stiffness diagonal. A free degree of freedom whose
-    /// diagonal is at or below `empty` carries no stiffness at all: it is
-    /// removed here rather than given a penalty, because a penalty would
-    /// invent stiffness the model does not have.
-    fn reduced(restrained: &[bool], diagonal: &[Real], empty: Real) -> (Self, usize) {
+    /// `restrained` and `tied` are indexed by global degree of freedom, and
+    /// `diagonal` holds the assembled stiffness diagonal. A restrained degree
+    /// of freedom is held by a support, a tied one is carried by its masters,
+    /// and a free one whose diagonal is at or below `empty` carries no
+    /// stiffness at all. None of the three is an unknown. The empty ones are
+    /// removed rather than given a penalty, because a penalty would invent
+    /// stiffness the model does not have.
+    fn reduced(
+        restrained: &[bool],
+        tied: &[bool],
+        diagonal: &[Real],
+        empty: Real,
+    ) -> (Self, usize) {
         let mut equation_of_dof = vec![None; restrained.len()];
         let mut dofs = Vec::new();
         let mut deactivated = 0;
         for dof in 0..restrained.len() {
-            if restrained[dof] {
+            if restrained[dof] || tied[dof] {
                 continue;
             }
             // A NaN diagonal can only come from a non-finite stiffness, and it
@@ -239,6 +360,10 @@ pub struct ElementSet {
     instances: Vec<ElementInstance>,
     node_count: usize,
     equations: EquationMap,
+    ties: TieRows,
+    /// Which global degrees of freedom a support holds, indexed by degree of
+    /// freedom. Filled by [`ElementSet::apply_supports`].
+    restrained: Vec<bool>,
     deactivated: usize,
 }
 
@@ -375,10 +500,14 @@ impl ElementSet {
         }
 
         let node_count = model.nodes().len() + mesh_nodes;
+        let ties = TieRows::from_model(model).map_err(|source| BuildError::Tie { source })?;
+        let dof_count = node_count * DOF_PER_NODE;
         Ok(Self {
             instances,
             node_count,
-            equations: EquationMap::all_free(node_count * DOF_PER_NODE),
+            equations: EquationMap::all_free(dof_count),
+            ties,
+            restrained: vec![false; dof_count],
             deactivated: 0,
         })
     }
@@ -420,8 +549,10 @@ impl ElementSet {
             }
         }
 
-        let (equations, deactivated) = EquationMap::reduced(&restrained, &diagonal, empty);
+        let tied: Vec<bool> = (0..dof_count).map(|dof| self.ties.is_tied(dof)).collect();
+        let (equations, deactivated) = EquationMap::reduced(&restrained, &tied, &diagonal, empty);
         self.equations = equations;
+        self.restrained = restrained;
         self.deactivated = deactivated;
         deactivated
     }
@@ -432,6 +563,36 @@ impl ElementSet {
     /// empty, and the two need different explanations in a report.
     pub fn deactivated(&self) -> usize {
         self.deactivated
+    }
+
+    /// True when a support holds this degree of freedom.
+    pub fn is_restrained(&self, dof: usize) -> bool {
+        self.restrained.get(dof).copied().unwrap_or(false)
+    }
+
+    /// The tie table this set was numbered with.
+    pub fn ties(&self) -> &TieRows {
+        &self.ties
+    }
+
+    /// Where a degree of freedom's stiffness lands: itself, its tie masters, or
+    /// nowhere when it is held or empty.
+    pub fn expansion(&self, dof: usize) -> Vec<(usize, Real)> {
+        match self.ties.weights(dof) {
+            Some(masters) => masters
+                .iter()
+                .filter_map(|&(master, weight)| {
+                    self.equations
+                        .equation(master)
+                        .map(|equation| (equation, weight))
+                })
+                .collect(),
+            None => self
+                .equations
+                .equation(dof)
+                .map(|equation| vec![(equation, 1.0)])
+                .unwrap_or_default(),
+        }
     }
 
     /// The elements, in model order: members, then areas, then patches.
@@ -497,16 +658,18 @@ impl StiffnessMatrix {
 /// Half-bandwidth implied by the element connectivity, in equations.
 ///
 /// An element couples its own degrees of freedom and nothing else, so the
-/// widest entry it can write is the span of its equations. Taking the widest
-/// span over all elements bounds the whole matrix, and the band never has to
-/// grow while elements are added.
+/// widest entry it can write is the span of its equations. A tied degree of
+/// freedom lands on its masters, so the span is taken over the expanded
+/// equations rather than the degree-of-freedom numbers. Taking the widest span
+/// over all elements bounds the whole matrix, and the band never has to grow
+/// while elements are added.
 pub fn bandwidth_of(set: &ElementSet) -> usize {
     let mut bandwidth = 1;
     for instance in set.elements() {
         let mut first = usize::MAX;
         let mut last = 0;
         for &dof in instance.element().dofs() {
-            if let Some(equation) = set.equations().equation(dof) {
+            for (equation, _) in set.expansion(dof) {
                 first = first.min(equation);
                 last = last.max(equation);
             }
@@ -521,12 +684,18 @@ pub fn bandwidth_of(set: &ElementSet) -> usize {
 /// Adds every element's stiffness into one banded matrix.
 ///
 /// The matrix is allocated at the bandwidth [`bandwidth_of`] reports, so an
-/// element never writes outside it and the allocation never grows. Degrees of
-/// freedom without an equation are skipped: they carry no unknown, and their
-/// stiffness would have nowhere to go.
+/// element never writes outside it and the allocation never grows. A degree of
+/// freedom reaches the equations through [`ElementSet::expansion`]: itself when
+/// it is a plain unknown, its masters when it is tied, and nothing when it is
+/// held or empty.
+///
+/// The loop visits every ordered pair of local degrees of freedom and keeps the
+/// pair whose equations are already in upper-triangle order. That is what makes
+/// a tie correct: with several masters the transposed pair carries a different
+/// weight product, so the usual "upper triangle only" shortcut would drop half
+/// the contribution.
 pub fn assemble_stiffness(set: &ElementSet) -> StiffnessMatrix {
-    let equations = set.equations();
-    let size = equations.equation_count();
+    let size = set.equations().equation_count();
     let bandwidth = bandwidth_of(set);
     let mut matrix = BandedMatrix::new(size, bandwidth);
 
@@ -534,26 +703,30 @@ pub fn assemble_stiffness(set: &ElementSet) -> StiffnessMatrix {
         let element = instance.element();
         let dofs = element.dofs();
         let local = dofs.len();
+        let stiffness = element.stiffness();
         debug_assert_eq!(
-            element.stiffness().len(),
+            stiffness.len(),
             local * local,
             "an element reports a square stiffness"
         );
-        let mapped: Vec<Option<usize>> = dofs.iter().map(|&dof| equations.equation(dof)).collect();
-        for (row, &row_equation) in mapped.iter().enumerate() {
-            let Some(row_equation) = row_equation else {
-                continue;
-            };
-            // The upper triangle only: `add_symmetric` writes both halves.
-            for (column, &column_equation) in mapped.iter().enumerate().skip(row) {
-                let Some(column_equation) = column_equation else {
-                    continue;
-                };
-                let value = element.stiffness()[row * local + column];
+        let mapped: Vec<Vec<(usize, Real)>> = dofs.iter().map(|&dof| set.expansion(dof)).collect();
+        for (row, row_targets) in mapped.iter().enumerate() {
+            for (column, column_targets) in mapped.iter().enumerate() {
+                let value = stiffness[row * local + column];
                 if value == 0.0 {
                     continue;
                 }
-                matrix.add_symmetric(row_equation, column_equation, value);
+                for &(row_equation, row_weight) in row_targets {
+                    for &(column_equation, column_weight) in column_targets {
+                        if row_equation <= column_equation {
+                            matrix.add_symmetric(
+                                row_equation,
+                                column_equation,
+                                value * row_weight * column_weight,
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -621,6 +794,17 @@ pub fn solve(
     for (equation, &dof) in equations.dofs().iter().enumerate() {
         displacement[dof] = right_hand_side[equation];
     }
+    // A tied degree of freedom has no equation of its own: its displacement is
+    // its masters'. The tie table already ends at untied degrees of freedom, so
+    // one pass is enough.
+    for dof in 0..displacement.len() {
+        if let Some(masters) = set.ties().weights(dof) {
+            displacement[dof] = masters
+                .iter()
+                .map(|&(master, weight)| weight * displacement[master])
+                .sum();
+        }
+    }
     Ok(displacement)
 }
 
@@ -654,16 +838,16 @@ pub fn internal_forces(set: &ElementSet, displacement: &[Real]) -> Vec<Real> {
 
 /// Reactions at the restrained degrees of freedom, `K·d − p`.
 ///
-/// The result is indexed by global degree of freedom and is zero at every
-/// degree of freedom that is not restrained: the residual there is roundoff,
-/// and reporting it as a reaction would hide which support carried what.
+/// The result is indexed by global degree of freedom and is zero everywhere a
+/// support does not hold the node: a tie is not a support, and the residual at
+/// a free or tied degree of freedom is roundoff rather than a reaction.
 pub fn reactions(set: &ElementSet, displacement: &[Real], load: &[Real]) -> Vec<Real> {
     let mut forces = internal_forces(set, displacement);
     for (dof, (force, applied)) in forces.iter_mut().zip(load).enumerate() {
-        if set.equations().is_free(dof) {
-            *force = 0.0;
-        } else {
+        if set.is_restrained(dof) {
             *force -= applied;
+        } else {
+            *force = 0.0;
         }
     }
     forces
@@ -687,8 +871,9 @@ fn material_of<'a>(
 mod tests {
     use super::*;
     use crate::model::{
-        Area, AreaId, Material, Member, MemberId, Node, PatchId, Restraints, Section, SectionId,
-        SplinePatch, Support, SupportDefinition, SupportDefinitionId,
+        Area, AreaId, Material, Member, MemberId, Node, PatchEdge, PatchId, PatchTie, PatchTieId,
+        Restraints, Section, SectionId, SplinePatch, Support, SupportDefinition,
+        SupportDefinitionId,
     };
 
     fn material() -> Material {
@@ -841,8 +1026,18 @@ mod tests {
 
     #[test]
     fn a_patch_uses_the_knots_the_model_stores() {
-        let mut model = mixed_model();
-        for (id, x, y) in [(8, 1.0, 0.0), (9, 1.0, 2.0), (10, 2.0, 0.0), (11, 2.0, 2.0)] {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        for (id, x, y) in [
+            (1, 0.0, 0.0),
+            (2, 3.0, 0.0),
+            (3, 3.0, 2.0),
+            (4, 0.0, 2.0),
+            (8, 1.0, 0.0),
+            (9, 1.0, 2.0),
+            (10, 2.0, 0.0),
+            (11, 2.0, 2.0),
+        ] {
             model
                 .add_node(Node::new(NodeId::new(id), x, y, 0.0))
                 .unwrap();
@@ -1224,6 +1419,210 @@ mod tests {
             .unwrap();
         let mut set = ElementSet::build(&model).expect("a valid bar");
         assert_eq!(set.apply_supports(&model), 3 + DOF_PER_NODE);
+    }
+
+    /// Two patches forming a strip, either sharing the seam control points or
+    /// duplicating them and declaring a tie.
+    fn strip_model(tied: bool) -> Model {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        for (id, x, y) in [
+            (1, 0.0, 0.0),
+            (2, 0.0, 1.0),
+            (3, 1.0, 0.0),
+            (4, 1.0, 1.0),
+            (5, 2.0, 0.0),
+            (6, 2.0, 1.0),
+        ] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, y, 0.0))
+                .unwrap();
+        }
+        let knots = vec![0.0, 0.0, 1.0, 1.0];
+        model
+            .add_patch(SplinePatch::unweighted(
+                PatchId::new(7),
+                MaterialId::new(1),
+                0.02,
+                1,
+                1,
+                knots.clone(),
+                knots.clone(),
+                vec![
+                    vec![NodeId::new(1), NodeId::new(2)],
+                    vec![NodeId::new(3), NodeId::new(4)],
+                ],
+            ))
+            .unwrap();
+
+        // The second patch starts at the seam. A conforming model reuses nodes
+        // 3 and 4; a tied model duplicates them as 8 and 9.
+        let (seam_0, seam_1) = if tied {
+            model
+                .add_node(Node::new(NodeId::new(8), 1.0, 0.0, 0.0))
+                .unwrap();
+            model
+                .add_node(Node::new(NodeId::new(9), 1.0, 1.0, 0.0))
+                .unwrap();
+            (NodeId::new(8), NodeId::new(9))
+        } else {
+            (NodeId::new(3), NodeId::new(4))
+        };
+        model
+            .add_patch(SplinePatch::unweighted(
+                PatchId::new(10),
+                MaterialId::new(1),
+                0.02,
+                1,
+                1,
+                knots.clone(),
+                knots,
+                vec![vec![seam_0, seam_1], vec![NodeId::new(5), NodeId::new(6)]],
+            ))
+            .unwrap();
+        if tied {
+            model
+                .add_patch_tie(PatchTie::new(
+                    PatchTieId::new(11),
+                    PatchId::new(7),
+                    PatchEdge::Xi1,
+                    PatchId::new(10),
+                    PatchEdge::Xi0,
+                ))
+                .unwrap();
+        }
+        model
+    }
+
+    /// A strip with both left nodes held and a transverse load at the tip.
+    fn strip_solution(model: &Model) -> (ElementSet, Vec<Real>) {
+        let mut set = ElementSet::build(model).expect("a valid strip");
+        set.apply_supports(model);
+        let mut load = vec![0.0; set.dof_count()];
+        for node in [4, 5] {
+            load[node * DOF_PER_NODE + 2] = 1.0;
+        }
+        let displacement = solve(&set, assemble_stiffness(&set), &load).expect("the strip solves");
+        (set, displacement)
+    }
+
+    fn strip_with_supports() -> Model {
+        let mut model = strip_model(false);
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(20),
+                "FIXED",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        for node in [1, 2] {
+            model
+                .add_support(Support::new(
+                    NodeId::new(node),
+                    SupportDefinitionId::new(20),
+                ))
+                .unwrap();
+        }
+        model.apply_supports().unwrap();
+        model
+    }
+
+    #[test]
+    fn a_tied_strip_matches_a_conforming_strip() {
+        let conforming = strip_with_supports();
+
+        let mut tied = strip_model(true);
+        tied.add_support_definition(SupportDefinition::new(
+            SupportDefinitionId::new(20),
+            "FIXED",
+            Restraints::fixed(),
+        ))
+        .unwrap();
+        for node in [1, 2] {
+            tied.add_support(Support::new(
+                NodeId::new(node),
+                SupportDefinitionId::new(20),
+            ))
+            .unwrap();
+        }
+        tied.apply_supports().unwrap();
+
+        let (set_conforming, conforming_displacement) = strip_solution(&conforming);
+        let (set_tied, tied_displacement) = strip_solution(&tied);
+
+        // The tie adds two nodes but no unknown: the seam is carried by the
+        // master patch.
+        assert_eq!(set_tied.node_count(), 8);
+        assert_eq!(
+            set_tied.equations().equation_count(),
+            set_conforming.equations().equation_count()
+        );
+        assert_eq!(set_tied.ties().len(), 2 * DOF_PER_NODE);
+        assert_eq!(set_tied.deactivated(), set_conforming.deactivated());
+
+        // Every node the two models share moves the same way.
+        for position in 0..6 {
+            for component in 0..DOF_PER_NODE {
+                let dof = position * DOF_PER_NODE + component;
+                let expected = conforming_displacement[dof];
+                let actual = tied_displacement[dof];
+                assert!(
+                    (actual - expected).abs() <= 1.0e-9 * expected.abs().max(1.0),
+                    "node {position} component {component}: {actual} against {expected}"
+                );
+            }
+        }
+
+        // The slave follows its master exactly, including the rotation.
+        for component in 0..DOF_PER_NODE {
+            assert_eq!(
+                tied_displacement[6 * DOF_PER_NODE + component],
+                tied_displacement[2 * DOF_PER_NODE + component]
+            );
+            assert_eq!(
+                tied_displacement[7 * DOF_PER_NODE + component],
+                tied_displacement[3 * DOF_PER_NODE + component]
+            );
+        }
+
+        // A tied degree of freedom is not a support: the vertical reactions are
+        // the ones the held nodes carry, and they balance the tip load. Only
+        // the transverse components are summed; the moments form a couple and
+        // would cancel the wrong way if added in.
+        let load = {
+            let mut load = vec![0.0; set_tied.dof_count()];
+            for node in [4, 5] {
+                load[node * DOF_PER_NODE + 2] = 1.0;
+            }
+            load
+        };
+        let reaction = reactions(&set_tied, &tied_displacement, &load);
+        let vertical: Real = (0..set_tied.node_count())
+            .map(|node| reaction[node * DOF_PER_NODE + 2])
+            .sum();
+        assert!((vertical + 2.0).abs() < 1.0e-9, "{reaction:?}");
+    }
+
+    #[test]
+    fn a_tie_chain_that_closes_on_itself_is_refused() {
+        let mut model = strip_model(true);
+        // A second tie in the other direction makes each seam node follow
+        // itself through the other patch.
+        model
+            .add_patch_tie(PatchTie::new(
+                PatchTieId::new(12),
+                PatchId::new(10),
+                PatchEdge::Xi0,
+                PatchId::new(7),
+                PatchEdge::Xi1,
+            ))
+            .unwrap();
+        assert!(matches!(
+            ElementSet::build(&model).err(),
+            Some(BuildError::Tie {
+                source: ModelError::TieCycle { .. }
+            })
+        ));
     }
 
     #[test]

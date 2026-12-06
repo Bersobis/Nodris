@@ -2182,6 +2182,8 @@ pub enum ModelError {
         second: PatchId,
         node: NodeId,
     },
+    /// A declared tie makes a node follow itself, directly or through a chain.
+    TieCycle { node: NodeId },
 }
 
 impl fmt::Display for ModelError {
@@ -2382,6 +2384,11 @@ impl fmt::Display for ModelError {
                 second.get(),
                 node.get()
             ),
+            ModelError::TieCycle { node } => write!(
+                f,
+                "node {} follows itself through a chain of ties",
+                node.get()
+            ),
         }
     }
 }
@@ -2459,6 +2466,7 @@ impl ModelError {
             | ModelError::TJunctionWithoutTie { first, .. } => {
                 ObjectRef::new(ObjectKind::Patch, first.get())
             }
+            ModelError::TieCycle { node } => ObjectRef::new(ObjectKind::Node, node.get()),
         };
         ValidationIssue::blocking(object, self.to_string())
     }
