@@ -11,6 +11,7 @@ use nodris_core::analysis::{analyze_buckling, BucklingOptions};
 use nodris_core::design::{buckling_factor, DesignBasis, DesignReport};
 use nodris_core::model::{CombinationId, ObjectRef, Severity};
 use nodris_core::modeling::{is_blocking, validate_issues};
+use nodris_io::fingerprint::model_fingerprint;
 use nodris_io::{migrate_model_text, read_model_document, write_model_document, ImportMode};
 
 /// Exit code for a document that cannot be expanded.
@@ -24,6 +25,7 @@ fn main() -> ExitCode {
         Some("modeling") => ExitCode::from(modeling(arguments.collect())),
         Some("design-check") => ExitCode::from(design_check(arguments.collect())),
         Some("migrate") => ExitCode::from(migrate(arguments.collect())),
+        Some("fingerprint") => ExitCode::from(fingerprint(arguments.collect())),
         Some("--help" | "-h") | None => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -47,7 +49,48 @@ const USAGE: &str = "nodris modeling <file> [--check] [--out FILE] [--json]
     reports the buckling factor as an indicative value, never as a code check
 
   migrate <file> --out FILE
-    rewrites a legacy document as v1; never writes over its input";
+    rewrites a legacy document as v1; never writes over its input
+
+  fingerprint <file>
+    prints the model's fingerprint, sixteen hex digits";
+
+/// `fingerprint <file>`.
+///
+/// The model only: a result fingerprint needs a result, and a document holds
+/// none. The library has both so a report can compare them.
+fn fingerprint(arguments: Vec<String>) -> u8 {
+    let Some(file) = arguments
+        .into_iter()
+        .find(|argument| !argument.starts_with("--"))
+    else {
+        eprintln!("fingerprint needs a document\n\n{USAGE}");
+        return FAILED;
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("{file}: {error}");
+            return FAILED;
+        }
+    };
+    let document = match read_model_document(&text, ImportMode::Permissive) {
+        Ok(read) => read.document,
+        Err(error) => {
+            eprintln!("{file}: {error}");
+            return FAILED;
+        }
+    };
+    match model_fingerprint(&document) {
+        Ok(value) => {
+            println!("{value}");
+            0
+        }
+        Err(error) => {
+            eprintln!("{file}: {error}");
+            FAILED
+        }
+    }
+}
 
 /// `migrate <file> --out FILE`.
 ///

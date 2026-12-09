@@ -325,3 +325,26 @@ fn migrate_refuses_to_write_over_its_input() {
     assert!(text.contains("refusing to write over the input"), "{text}");
     assert_eq!(std::fs::read_to_string(&input).expect("the input"), LEGACY);
 }
+
+#[test]
+fn fingerprint_is_stable_and_sixteen_hex_digits() {
+    let path = write(&blocking_document(), "fingerprint.json");
+
+    let first = nodris()
+        .arg("fingerprint")
+        .arg(&path)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(first.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&first.stdout).trim().to_string();
+    assert_eq!(text.len(), 16, "{text}");
+    assert!(text.chars().all(|character| character.is_ascii_hexdigit()));
+
+    // The same document gives the same fingerprint on a second run.
+    let second = nodris()
+        .arg("fingerprint")
+        .arg(&path)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(String::from_utf8_lossy(&second.stdout).trim(), text);
+}
