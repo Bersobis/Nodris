@@ -13,10 +13,17 @@
 //! allocated at the bandwidth the connectivity implies, and [`solve`] answers
 //! the reduced system. [`reactions`] reads the same elements backwards to find
 //! what each support carried.
+//!
+//! [`LoadPlan`] expands one combination into the loads an analysis applies and
+//! turns them into the right-hand side over the same numbering, keeping the
+//! applied nodal loads separate from the equivalent ones so reaction recovery
+//! subtracts each exactly once.
 
 mod assemble;
+mod loads;
 
 pub use assemble::{
     assemble_stiffness, bandwidth_of, internal_forces, reactions, solve, BuildError,
     ElementInstance, ElementSet, EquationMap, SolveFailure, StiffnessMatrix, TieKind, TieRows,
 };
+pub use loads::{LoadError, LoadPlan};
