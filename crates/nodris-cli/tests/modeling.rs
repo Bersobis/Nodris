@@ -348,3 +348,56 @@ fn fingerprint_is_stable_and_sixteen_hex_digits() {
         .expect("the binary runs");
     assert_eq!(String::from_utf8_lossy(&second.stdout).trim(), text);
 }
+
+/// A document with one node at `x`, for comparing two positions.
+fn document_with_node_at(x: f64) -> ModelDocument {
+    let mut document = blocking_document();
+    let mut with_node = model();
+    with_node
+        .add_node(nodris_core::model::Node::new(
+            nodris_core::model::NodeId::new(1),
+            x,
+            0.0,
+            0.0,
+        ))
+        .expect("a fresh node");
+    document.model = with_node;
+    document
+}
+
+#[test]
+fn diff_reports_one_changed_node_and_exits_one() {
+    let left = write(&document_with_node_at(0.0), "diff-left.json");
+    let right = write(&document_with_node_at(1.0), "diff-right.json");
+
+    let output = nodris()
+        .arg("diff")
+        .arg(&left)
+        .arg(&right)
+        .output()
+        .expect("the binary runs");
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert_eq!(lines[0], "node 1: changed", "{text}");
+}
+
+#[test]
+fn diff_of_a_document_with_itself_is_silent() {
+    let path = write(&blocking_document(), "diff-same.json");
+    let output = nodris()
+        .arg("diff")
+        .arg(&path)
+        .arg(&path)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+}

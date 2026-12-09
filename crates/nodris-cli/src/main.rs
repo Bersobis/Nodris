@@ -11,6 +11,7 @@ use nodris_core::analysis::{analyze_buckling, BucklingOptions};
 use nodris_core::design::{buckling_factor, DesignBasis, DesignReport};
 use nodris_core::model::{CombinationId, ObjectRef, Severity};
 use nodris_core::modeling::{is_blocking, validate_issues};
+use nodris_io::compare::compare;
 use nodris_io::fingerprint::model_fingerprint;
 use nodris_io::{migrate_model_text, read_model_document, write_model_document, ImportMode};
 
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
         Some("design-check") => ExitCode::from(design_check(arguments.collect())),
         Some("migrate") => ExitCode::from(migrate(arguments.collect())),
         Some("fingerprint") => ExitCode::from(fingerprint(arguments.collect())),
+        Some("diff") => ExitCode::from(diff(arguments.collect())),
         Some("--help" | "-h") | None => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -52,7 +54,51 @@ const USAGE: &str = "nodris modeling <file> [--check] [--out FILE] [--json]
     rewrites a legacy document as v1; never writes over its input
 
   fingerprint <file>
-    prints the model's fingerprint, sixteen hex digits";
+    prints the model's fingerprint, sixteen hex digits
+
+  diff <left> <right>
+    lists the objects that were added, removed or changed, one per line";
+
+/// `diff <left> <right>`.
+///
+/// Exits 1 when the models differ, so a script can use it as a check.
+fn diff(arguments: Vec<String>) -> u8 {
+    let files: Vec<String> = arguments
+        .into_iter()
+        .filter(|argument| !argument.starts_with("--"))
+        .collect();
+    if files.len() != 2 {
+        eprintln!("diff needs two documents\n\n{USAGE}");
+        return FAILED;
+    }
+    let mut models = Vec::with_capacity(2);
+    for file in &files {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("{file}: {error}");
+                return FAILED;
+            }
+        };
+        match read_model_document(&text, ImportMode::Permissive) {
+            Ok(read) => models.push(read.document.model),
+            Err(error) => {
+                eprintln!("{file}: {error}");
+                return FAILED;
+            }
+        }
+    }
+
+    let changes = compare(&models[0], &models[1]);
+    for change in &changes {
+        println!("{change}");
+    }
+    if changes.is_empty() {
+        0
+    } else {
+        1
+    }
+}
 
 /// `fingerprint <file>`.
 ///
