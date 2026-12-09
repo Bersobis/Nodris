@@ -30,10 +30,10 @@ pub mod tie;
 pub mod units;
 
 pub use analysis::{
-    assemble_stiffness, bandwidth_of, governing, internal_forces, reactions, solve, AnalysisReport,
-    BuildError, ElementInstance, ElementSet, EnvelopePolicy, EquationMap, LoadError, LoadPlan,
-    MemberResult, NodeResult, ReportError, ResultComponent, ShellResult, SolveFailure,
-    StiffnessMatrix, TieKind, TieRows,
+    assemble_stiffness, bandwidth_of, governing, internal_forces, natural_modes, reactions, solve,
+    AnalysisReport, BuildError, ElementInstance, ElementSet, EnvelopePolicy, EquationMap,
+    LoadError, LoadPlan, MemberResult, ModalError, Mode, NodeResult, ReportError, ResultComponent,
+    ShellResult, SolveFailure, StiffnessMatrix, TieKind, TieRows,
 };
 pub use element::{
     end_forces, local_axes, local_frame_stiffness, member_dofs, node_dofs, to_global, Element,

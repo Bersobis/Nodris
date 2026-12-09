@@ -22,6 +22,7 @@
 mod assemble;
 mod envelope;
 mod loads;
+mod modal;
 mod report;
 
 pub use assemble::{
@@ -30,4 +31,5 @@ pub use assemble::{
 };
 pub use envelope::{governing, EnvelopePolicy, ResultComponent};
 pub use loads::{LoadError, LoadPlan};
+pub use modal::{natural_modes, ModalError, Mode};
 pub use report::{AnalysisReport, MemberResult, NodeResult, ReportError, ShellResult};
