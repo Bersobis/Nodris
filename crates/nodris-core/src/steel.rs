@@ -1,4 +1,5 @@
-//! Steel cross-section classification and resistance, EN 1993-1-1.
+//! Steel cross-section classification, resistance and member buckling,
+//! EN 1993-1-1.
 //!
 //! A section's class decides which resistance formula applies, so it cannot be
 //! an assumption hidden inside one, and a resistance without its partial factor
@@ -619,5 +620,330 @@ mod resistance_tests {
             (resistance.shear_area - 2.0 * 2570.0 / std::f64::consts::PI).abs() < 0.5,
             "{resistance:?}"
         );
+    }
+}
+
+/// A buckling curve, EN 1993-1-1 6.3.1.2.
+///
+/// The curve is an input, not a default: choosing it decides the imperfection
+/// factor, and the same column can differ by tens of percent between curve A0
+/// and curve D. Table 6.2 of the standard names the curve for a section and an
+/// axis, and that choice belongs to the caller who knows whether the member is
+/// hot-rolled or welded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BucklingCurve {
+    /// A0, the least imperfection.
+    A0,
+    /// A.
+    A,
+    /// B.
+    B,
+    /// C.
+    C,
+    /// D, the most imperfection.
+    D,
+}
+
+impl BucklingCurve {
+    /// Every curve, least imperfection first.
+    pub const ALL: [Self; 5] = [Self::A0, Self::A, Self::B, Self::C, Self::D];
+
+    /// The imperfection factor `α` for the curve.
+    pub fn alpha(self) -> Real {
+        match self {
+            Self::A0 => 0.13,
+            Self::A => 0.21,
+            Self::B => 0.34,
+            Self::C => 0.49,
+            Self::D => 0.76,
+        }
+    }
+
+    /// The name used in a report.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::A0 => "A0",
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+            Self::D => "D",
+        }
+    }
+}
+
+/// The bending axis a buckling check is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    /// The strong axis, bending about y.
+    Y,
+    /// The weak axis, bending about z.
+    Z,
+}
+
+impl Axis {
+    /// The name used in a report.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Y => "y",
+            Self::Z => "z",
+        }
+    }
+}
+
+/// One flexural buckling check, with every number that produced it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlexuralCheck {
+    /// The axis checked.
+    pub axis: Axis,
+    /// Elastic critical force, in kN.
+    pub n_cr: Real,
+    /// Slenderness `λ̄`.
+    pub slenderness: Real,
+    /// Imperfection factor of the curve used.
+    pub alpha: Real,
+    /// The factor `Φ`.
+    pub phi: Real,
+    /// The reduction factor `χ`, never above one.
+    pub chi: Real,
+    /// Buckling resistance `Nb,Rd`, in kN.
+    pub n_b_rd: Real,
+}
+
+/// Flexural buckling resistance of a member, EN 1993-1-1 6.3.1.
+///
+/// `inertia` is the second moment about `axis` in m⁴, `buckling_length` the
+/// effective length in m. The slenderness is referred to the yield strength, so
+/// the answer is comparable with a hand calculation at the same `fy`.
+pub fn flexural_check(
+    section: &crate::model::Section,
+    inertia: Real,
+    buckling_length: Real,
+    yield_strength: Real,
+    axis: Axis,
+    curve: BucklingCurve,
+    factors: PartialFactors,
+) -> FlexuralCheck {
+    let area = section.area * 1.0e6;
+    let n_cr = critical_force(inertia, buckling_length);
+    let n_pl = area * yield_strength / 1000.0;
+    let slenderness = (n_pl / n_cr).sqrt();
+
+    let alpha = curve.alpha();
+    let phi = 0.5 * (1.0 + alpha * (slenderness - 0.2) + slenderness * slenderness);
+    let radicand = phi * phi - slenderness * slenderness;
+    let chi = if radicand > 0.0 {
+        (1.0 / (phi + radicand.sqrt())).min(1.0)
+    } else {
+        1.0
+    };
+
+    FlexuralCheck {
+        axis,
+        n_cr,
+        slenderness,
+        alpha,
+        phi,
+        chi,
+        n_b_rd: chi * area * yield_strength / factors.gamma_m1 / 1000.0,
+    }
+}
+
+/// Both axes, in the order a report lists them.
+pub fn flexural_check_both(
+    section: &crate::model::Section,
+    buckling_length: Real,
+    yield_strength: Real,
+    curves: (BucklingCurve, BucklingCurve),
+    factors: PartialFactors,
+) -> (FlexuralCheck, FlexuralCheck) {
+    (
+        flexural_check(
+            section,
+            section.inertia_y,
+            buckling_length,
+            yield_strength,
+            Axis::Y,
+            curves.0,
+            factors,
+        ),
+        flexural_check(
+            section,
+            section.inertia_z,
+            buckling_length,
+            yield_strength,
+            Axis::Z,
+            curves.1,
+            factors,
+        ),
+    )
+}
+
+/// Young's modulus in N/m², the unit the Euler force comes out in.
+const STEEL_MODULUS: Real = 210_000_000_000.0;
+
+/// Euler critical force in kN, from a second moment in m⁴ and a length in m.
+fn critical_force(inertia: Real, buckling_length: Real) -> Real {
+    let modulus = STEEL_MODULUS;
+    std::f64::consts::PI.powi(2) * modulus * inertia / (buckling_length * buckling_length) / 1000.0
+}
+
+#[cfg(test)]
+mod buckling_tests {
+    use super::*;
+    use crate::model::{MaterialId, Section, SectionId};
+
+    fn ipe_300() -> Section {
+        Section::new(
+            SectionId::new(1),
+            "IPE 300",
+            MaterialId::new(1),
+            5.38e-3,
+            8.356e-5,
+            6.04e-6,
+            2.01e-7,
+            1.0e-7,
+        )
+    }
+
+    #[test]
+    fn a_pinned_column_matches_the_euler_and_en_1993_values() {
+        // IPE 300, S355, 4 m about the strong axis, curve B.
+        let check = flexural_check(
+            &ipe_300(),
+            8.356e-5,
+            4.0,
+            355.0,
+            Axis::Y,
+            BucklingCurve::B,
+            PartialFactors::default(),
+        );
+
+        // Ncr = π²EI/L² = 10 824 kN.
+        assert!((check.n_cr - 10_824.0).abs() < 5.0, "{check:?}");
+        // λ̄ = √(A fy / Ncr) = √(1909.9/10824) = 0.420.
+        assert!((check.slenderness - 0.4201).abs() < 0.001, "{check:?}");
+        // χ from curve B: Φ = 0.6256, χ = 0.918.
+        assert!((check.phi - 0.6256).abs() < 0.001, "{check:?}");
+        assert!((check.chi - 0.9177).abs() < 0.001, "{check:?}");
+        // Nb,Rd = χ Npl = 0.918 × 1909.9 = 1753 kN.
+        assert!((check.n_b_rd - 1753.0).abs() < 2.0, "{check:?}");
+    }
+
+    #[test]
+    fn a_stocky_column_reaches_the_plastic_resistance() {
+        // A 0.5 m column: λ̄ = 0.05, below the plateau, so χ = 1.
+        let check = flexural_check(
+            &ipe_300(),
+            8.356e-5,
+            0.5,
+            355.0,
+            Axis::Y,
+            BucklingCurve::B,
+            PartialFactors::default(),
+        );
+        assert!(check.slenderness < 0.2, "{check:?}");
+        assert!((check.chi - 1.0).abs() < 1.0e-12, "{check:?}");
+        assert!((check.n_b_rd - 1909.9).abs() < 0.1, "{check:?}");
+    }
+
+    #[test]
+    fn the_buckling_resistance_stays_below_the_euler_load() {
+        for length in [1.0, 2.0, 4.0, 8.0] {
+            let check = flexural_check(
+                &ipe_300(),
+                8.356e-5,
+                length,
+                355.0,
+                Axis::Y,
+                BucklingCurve::B,
+                PartialFactors::default(),
+            );
+            assert!(check.n_b_rd < check.n_cr, "{length}: {check:?}");
+            assert!(check.n_b_rd <= 1909.9 + 1.0e-9, "{length}: {check:?}");
+        }
+    }
+
+    #[test]
+    fn the_curve_choice_changes_the_answer() {
+        // At 8 m the slenderness is 0.84, where the curves have separated: the
+        // same column is 1.5 times stronger on A0 than on D.
+        let a0 = flexural_check(
+            &ipe_300(),
+            8.356e-5,
+            8.0,
+            355.0,
+            Axis::Y,
+            BucklingCurve::A0,
+            PartialFactors::default(),
+        );
+        let d = flexural_check(
+            &ipe_300(),
+            8.356e-5,
+            8.0,
+            355.0,
+            Axis::Y,
+            BucklingCurve::D,
+            PartialFactors::default(),
+        );
+        assert!(a0.chi > d.chi, "{a0:?} {d:?}");
+        // The difference is what a hardcoded curve would hide: several tens of
+        // percent on the resistance.
+        assert!(
+            a0.n_b_rd / d.n_b_rd > 1.2,
+            "{:?} against {:?}",
+            a0.n_b_rd,
+            d.n_b_rd
+        );
+    }
+
+    #[test]
+    fn the_weak_axis_buckles_first() {
+        let (strong, weak) = flexural_check_both(
+            &ipe_300(),
+            4.0,
+            355.0,
+            (BucklingCurve::B, BucklingCurve::C),
+            PartialFactors::default(),
+        );
+        assert_eq!(strong.axis, Axis::Y);
+        assert_eq!(weak.axis, Axis::Z);
+        assert!(weak.n_cr < strong.n_cr);
+        assert!(weak.n_b_rd < strong.n_b_rd);
+    }
+
+    #[test]
+    fn the_partial_factor_applies_to_the_resistance_only() {
+        let unity = flexural_check(
+            &ipe_300(),
+            8.356e-5,
+            4.0,
+            355.0,
+            Axis::Y,
+            BucklingCurve::B,
+            PartialFactors::default(),
+        );
+        let factored = flexural_check(
+            &ipe_300(),
+            8.356e-5,
+            4.0,
+            355.0,
+            Axis::Y,
+            BucklingCurve::B,
+            PartialFactors {
+                gamma_m1: 1.1,
+                ..PartialFactors::default()
+            },
+        );
+        assert_eq!(unity.n_cr, factored.n_cr);
+        assert_eq!(unity.chi, factored.chi);
+        assert!((unity.n_b_rd / factored.n_b_rd - 1.1).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn the_curves_are_ordered_by_imperfection() {
+        let alphas: Vec<Real> = BucklingCurve::ALL.iter().map(|c| c.alpha()).collect();
+        assert!(alphas.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(!BucklingCurve::A0.as_str().is_empty());
+        assert_eq!(Axis::Z.as_str(), "z");
     }
 }
