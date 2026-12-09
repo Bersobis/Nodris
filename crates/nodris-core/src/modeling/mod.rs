@@ -14,11 +14,13 @@
 use std::fmt;
 
 mod commands;
+mod validate;
 
 pub use commands::{
     apply_case, apply_material, apply_section, CaseCommand, MaterialCommand, Reference,
     SectionCommand,
 };
+pub use validate::{is_blocking, orphans, validate_issues};
 
 use std::collections::HashMap;
 

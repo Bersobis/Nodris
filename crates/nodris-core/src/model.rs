@@ -1130,6 +1130,16 @@ pub enum ObjectKind {
     SupportDefinition,
     /// A declared patch tie.
     PatchTie,
+    /// A modeling grid.
+    Grid,
+    /// A modeling story.
+    Story,
+    /// A frame generator.
+    FrameGenerator,
+    /// A bracing generator.
+    BracingGenerator,
+    /// An area generator.
+    AreaGenerator,
 }
 
 impl ObjectKind {
@@ -1147,6 +1157,11 @@ impl ObjectKind {
             ObjectKind::Combination => "combination",
             ObjectKind::SupportDefinition => "support_definition",
             ObjectKind::PatchTie => "patch_tie",
+            ObjectKind::Grid => "grid",
+            ObjectKind::Story => "story",
+            ObjectKind::FrameGenerator => "frame_generator",
+            ObjectKind::BracingGenerator => "bracing_generator",
+            ObjectKind::AreaGenerator => "area_generator",
         }
     }
 
@@ -1164,6 +1179,11 @@ impl ObjectKind {
             "combination" => Some(ObjectKind::Combination),
             "support_definition" => Some(ObjectKind::SupportDefinition),
             "patch_tie" => Some(ObjectKind::PatchTie),
+            "grid" => Some(ObjectKind::Grid),
+            "story" => Some(ObjectKind::Story),
+            "frame_generator" => Some(ObjectKind::FrameGenerator),
+            "bracing_generator" => Some(ObjectKind::BracingGenerator),
+            "area_generator" => Some(ObjectKind::AreaGenerator),
             _ => None,
         }
     }
