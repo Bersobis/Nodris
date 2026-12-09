@@ -39,6 +39,12 @@
 //! The operator is a pure function of two patch edges. Wiring it into the tie
 //! table is a separate step: a declared tie whose edges match one to one needs
 //! no projection, and only a differently refined seam reaches this module.
+//!
+//! The claim above is stated where a reader will look for it: the primal/dual
+//! limit and the coverage of non-conforming seams are written down in
+//! `docs/SOLVER-GUARANTEES.md` under "Seam coupling". Nothing in this module
+//! claims dual consistency, and a seam that is not conforming is refused at
+//! build time rather than coupled approximately.
 
 use crate::math::{Real, Vec3};
 use crate::model::PatchEdge;

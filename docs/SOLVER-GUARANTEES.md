@@ -114,6 +114,48 @@ The guarantees above are exercised by the unit tests in
 
 ---
 
+## Seam coupling: what the mortar operator claims
+
+A seam whose two patches were refined differently is joined by projecting the
+master edge's displacement trace onto the slave edge space in L2:
+`W = M⁻¹C`, with `M` the slave edge mass matrix and `C` the cross term. The
+derivation and the operator live in
+[`tie.rs`](../crates/nodris-core/src/tie.rs); this section states what may be
+claimed of it.
+
+**Guaranteed.**
+
+- **Exact for a representable field.** A master trace that already lies in the
+  slave space passes through unchanged: `M a = C b = M b` gives `a = b`. A
+  constant or linear field crosses the seam exactly, which is what makes the
+  coupling pass a patch test on a rigid-body or constant-strain field.
+- **Partition of unity.** `M (1) = C (1)`, so every row of `W` sums to one. The
+  constraint cannot manufacture or absorb a rigid-body motion.
+- **Parameter-free.** `M` is a mass matrix, not a tunable weight. Refining the
+  mesh or changing the thickness does not require re-tuning anything.
+
+**Not guaranteed.**
+
+- **Dual consistency.** Eliminating the slave coefficients with `W` is
+  primal-consistent but not dual-consistent under a traction load. A load
+  mapped back with `Wᵀ` does not generally equal the master edge's consistent
+  load, because `WᵀC ≠ M_m` when the two edge spaces are not nested. The
+  coupling is exact on the displacement field and a few percent off on the
+  traction field; an exact traction patch test needs a Lagrange-multiplier
+  mortar system rather than this elimination.
+- **Coverage of non-conforming seams in the solver.** `tie::mortar_rows`
+  computes the operator, but the tie table still requires a declared tie whose
+  edges match one to one. Until that restriction is lifted, a non-conforming
+  seam is refused at build time rather than coupled approximately — the
+  refusal is the honest outcome while the operator is not wired in.
+
+The distinction matters because both failures look alike from a distance: a
+primal-only mortar and a wrong mortar both produce plausible displacements. The
+first is a documented limit; the second is a defect. Keeping the claim in this
+document is what lets a reader tell them apart.
+
+---
+
 ## Contract changes
 
 Changing a pivot rule, a residual threshold, the error variants or the band
