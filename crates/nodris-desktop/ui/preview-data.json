@@ -7,5 +7,25 @@
   "tree-title": "Model browser",
   "tree-labels": ["Structure", "Nodes", "Members", "Loads", "Load cases", "Analysis", "Design"],
   "tree-depths": [0, 1, 1, 0, 1, 0, 0],
-  "tabs": ["File", "Geometry", "Loads", "Analysis", "Design", "View"]
+  "tree-expandable": [true, false, false, true, false, false, false],
+  "tree-open": [true, true, true, true, true, true, true],
+  "tabs": ["File", "Geometry", "Loads", "Analysis", "Design", "View"],
+  "load-cases": [
+    { "number": 1, "label": "Dead load", "kind": "Permanent" },
+    { "number": 2, "label": "Live load", "kind": "Variable" },
+    { "number": 3, "label": "Wind +X", "kind": "Variable" },
+    { "number": 4, "label": "Seismic", "kind": "Accidental" }
+  ],
+  "combinations": [
+    { "id": "C1", "label": "Dead and live", "kind": "Ultimate" },
+    { "id": "C2", "label": "Dead and wind +X", "kind": "Ultimate" },
+    { "id": "C3", "label": "Dead and live", "kind": "Service" }
+  ],
+  "results": [
+    { "label": "Axial force N", "value": "\u2014", "unit": "kN" },
+    { "label": "Shear force V", "value": "\u2014", "unit": "kN" },
+    { "label": "Bending moment M", "value": "\u2014", "unit": "kN\u00b7m" },
+    { "label": "Deflection u", "value": "\u2014", "unit": "mm" },
+    { "label": "Stress, von Mises", "value": "\u2014", "unit": "MPa" }
+  ]
 }

@@ -31,7 +31,13 @@ export global Theme {
     out property <color> accent: #F2854B;        // coral, current item
     out property <color> accent-dark: #E56B38;   // orange, what the user changes
     out property <color> run-green: #3CC47C;     // mint, what the solver owns
-    out property <color> warn: #F2854B;          // a message the user must see
+    out property <color> warn: #E5484D;          // red, a warning or an error
+
+    // Axes. A model view colours an axis the same way in every program, so
+    // these three do not reuse an accent colour.
+    out property <color> axis-x: #D3533F;
+    out property <color> axis-y: #5FA463;
+    out property <color> axis-z: #4B8FD1;
 
     // Ink.
     out property <color> ink: #28363C;           // on stone and on sand
