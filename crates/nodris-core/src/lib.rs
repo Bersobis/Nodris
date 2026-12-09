@@ -22,6 +22,7 @@
 //! commits, `P0-02` and so on. Those ids refer to the plan.
 
 pub mod analysis;
+pub mod design;
 pub mod element;
 pub mod math;
 pub mod model;

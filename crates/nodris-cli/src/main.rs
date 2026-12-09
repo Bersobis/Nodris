@@ -7,7 +7,9 @@
 
 use std::process::ExitCode;
 
-use nodris_core::model::{ObjectRef, Severity};
+use nodris_core::analysis::{analyze_buckling, BucklingOptions};
+use nodris_core::design::{buckling_factor, DesignBasis, DesignReport};
+use nodris_core::model::{CombinationId, ObjectRef, Severity};
 use nodris_core::modeling::{is_blocking, validate_issues};
 use nodris_io::{read_model_document, write_model_document, ImportMode};
 
@@ -20,6 +22,7 @@ fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
         Some("modeling") => ExitCode::from(modeling(arguments.collect())),
+        Some("design-check") => ExitCode::from(design_check(arguments.collect())),
         Some("--help" | "-h") | None => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -32,10 +35,94 @@ fn main() -> ExitCode {
 }
 
 const USAGE: &str = "nodris modeling <file> [--check] [--out FILE] [--json]
+       design-check <file> --combination ID
 
-  --check       report what the generator cannot produce, exit 1 if anything blocks
-  --out FILE    write a snapshot with the modeling block removed
-  --json        print the issues as JSON";
+  modeling
+    --check       report what the generator cannot produce, exit 1 if anything blocks
+    --out FILE    write a snapshot with the modeling block removed
+    --json        print the issues as JSON
+
+  design-check
+    reports the buckling factor as an indicative value, never as a code check";
+
+/// `design-check <file> --combination ID`.
+///
+/// The only thing this command can compute from a document alone is an elastic
+/// eigenvalue: the model carries no section geometry and no yield strength, so
+/// a resistance ratio would have to be invented. It therefore reports on the
+/// indicative basis, which is what the contract is for.
+fn design_check(arguments: Vec<String>) -> u8 {
+    let mut file: Option<String> = None;
+    let mut combination: Option<u32> = None;
+    let mut remaining = arguments.into_iter();
+    while let Some(argument) = remaining.next() {
+        match argument.as_str() {
+            "--combination" => match remaining.next().and_then(|id| id.parse().ok()) {
+                Some(id) => combination = Some(id),
+                None => {
+                    eprintln!("--combination needs a number");
+                    return FAILED;
+                }
+            },
+            other if other.starts_with("--") => {
+                eprintln!("unknown option `{other}`");
+                return FAILED;
+            }
+            other => file = Some(other.to_string()),
+        }
+    }
+
+    let (Some(path), Some(combination)) = (file, combination) else {
+        eprintln!("design-check needs a document and --combination\n\n{USAGE}");
+        return FAILED;
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("{path}: {error}");
+            return FAILED;
+        }
+    };
+    let document = match read_model_document(&text, ImportMode::Strict) {
+        Ok(read) => read.document,
+        Err(error) => {
+            eprintln!("{path}: {error}");
+            return FAILED;
+        }
+    };
+
+    let combination = CombinationId::new(combination);
+    let report = match analyze_buckling(&document.model, combination, BucklingOptions::default()) {
+        Ok(buckling) => {
+            let factor = buckling.modes()[0].factor();
+            let mut report = DesignReport::new(DesignBasis::Indicative, "none");
+            report.push(buckling_factor(
+                factor,
+                &format!("combination {}", combination.get()),
+            ));
+            report
+        }
+        Err(error) => {
+            eprintln!("{path}: {error}");
+            return FAILED;
+        }
+    };
+
+    println!("basis: {}", report.basis().as_str());
+    for check in report.checks() {
+        println!(
+            "{}: {}: {:.3}{}",
+            check.status().as_str(),
+            check.name(),
+            check.utilisation(),
+            match check.note() {
+                Some(note) => format!(" ({note})"),
+                None => String::new(),
+            }
+        );
+    }
+    0
+}
 
 /// `modeling <file> [--check] [--out FILE] [--json]`.
 fn modeling(arguments: Vec<String>) -> u8 {

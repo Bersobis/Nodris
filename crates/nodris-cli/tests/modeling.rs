@@ -179,3 +179,94 @@ fn a_document_without_modeling_is_refused() {
     let text = String::from_utf8_lossy(&output.stderr);
     assert!(text.contains("no modeling section"), "{text}");
 }
+
+#[test]
+fn design_check_reports_a_factor_as_indicative_only() {
+    // A column with a compressive reference load, so the buckling analysis has
+    // something to solve.
+    let mut model = model();
+    for (id, z) in [(10, 0.0), (11, 3.0)] {
+        model
+            .add_node(nodris_core::model::Node::new(
+                nodris_core::model::NodeId::new(id),
+                0.0,
+                0.0,
+                z,
+            ))
+            .expect("a fresh node");
+    }
+    model
+        .add_member(nodris_core::model::Member::new(
+            nodris_core::model::MemberId::new(12),
+            nodris_core::model::NodeId::new(10),
+            nodris_core::model::NodeId::new(11),
+            SectionId::new(2),
+            0.0,
+            ElementKind::Frame,
+        ))
+        .expect("a fresh member");
+    model
+        .add_support_definition(nodris_core::model::SupportDefinition::new(
+            nodris_core::model::SupportDefinitionId::new(13),
+            "FIXED",
+            nodris_core::model::Restraints::fixed(),
+        ))
+        .expect("a fresh definition");
+    model
+        .add_support(nodris_core::model::Support::new(
+            nodris_core::model::NodeId::new(10),
+            nodris_core::model::SupportDefinitionId::new(13),
+        ))
+        .expect("a fresh support");
+    model.apply_supports().expect("valid supports");
+    model
+        .add_load_case(nodris_core::model::LoadCase::new(
+            nodris_core::model::LoadCaseId::new(14),
+            "REF",
+        ))
+        .expect("a fresh case");
+    model
+        .add_load(nodris_core::model::Load::Nodal {
+            case: nodris_core::model::LoadCaseId::new(14),
+            // The column runs along z, so the compression is in z.
+            load: nodris_core::model::NodalLoad::new(
+                nodris_core::model::NodeId::new(11),
+                [0.0, 0.0, -100.0],
+                [0.0; 3],
+            ),
+        })
+        .expect("a fresh load");
+    model
+        .add_combination(nodris_core::model::Combination::new(
+            nodris_core::model::CombinationId::new(15),
+            "REF",
+            vec![(nodris_core::model::LoadCaseId::new(14), 1.0)],
+        ))
+        .expect("a fresh combination");
+
+    let document = ModelDocument {
+        model,
+        schema_version: nodris_io::SCHEMA_VERSION,
+        modeling: None,
+        unknown_root: Default::default(),
+    };
+    let path = write(&document, "design.json");
+
+    let output = nodris()
+        .arg("design-check")
+        .arg(&path)
+        .args(["--combination", "15"])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("basis: indicative"), "{text}");
+    assert!(text.contains("not a code check"), "{text}");
+    assert!(text.contains("not checked"), "{text}");
+}
