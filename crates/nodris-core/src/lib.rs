@@ -34,8 +34,8 @@ pub use analysis::{
     classify, governing, internal_forces, natural_modes, p_delta, reactions, solve, AnalysisReport,
     BucklingError, BucklingMode, BucklingOptions, BucklingReport, BuildError, Diagnostic,
     DiagnosticClass, DiagnosticSeverity, ElementInstance, ElementSet, EnvelopePolicy, EquationMap,
-    LoadError, LoadPlan, MemberResult, ModalError, Mode, NodeResult, PDelta, PDeltaError,
-    PDeltaResult, ReportError, ResultComponent, ShellResult, SolveFailure, SolveStats,
+    LoadError, LoadPlan, MemberResult, Method, ModalError, Mode, NodeResult, PDelta, PDeltaError,
+    PDeltaResult, Provenance, ReportError, ResultComponent, ShellResult, SolveFailure, SolveStats,
     StiffnessMatrix, TieKind, TieRows,
 };
 pub use element::{

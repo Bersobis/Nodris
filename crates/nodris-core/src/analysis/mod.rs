@@ -26,6 +26,7 @@ mod envelope;
 mod loads;
 mod modal;
 mod p_delta;
+mod provenance;
 mod report;
 
 pub use assemble::{
@@ -41,4 +42,5 @@ pub use envelope::{governing, EnvelopePolicy, ResultComponent};
 pub use loads::{LoadError, LoadPlan};
 pub use modal::{natural_modes, ModalError, Mode};
 pub use p_delta::{p_delta, PDelta, PDeltaError, PDeltaResult};
+pub use provenance::{Method, Provenance};
 pub use report::{AnalysisReport, MemberResult, NodeResult, ReportError, ShellResult};

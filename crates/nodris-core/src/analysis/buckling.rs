@@ -14,7 +14,7 @@
 use crate::analysis::p_delta::initial_stresses;
 use crate::analysis::{
     assemble_geometric, assemble_stiffness, solve, BuildError, ElementSet, LoadError, LoadPlan,
-    SolveFailure,
+    Method, Provenance, SolveFailure,
 };
 use crate::math::{BandedMatrix, Real};
 use crate::model::{CombinationId, Model};
@@ -100,6 +100,7 @@ impl BucklingMode {
 pub struct BucklingReport {
     combination: CombinationId,
     modes: Vec<BucklingMode>,
+    provenance: Provenance,
 }
 
 impl BucklingReport {
@@ -119,7 +120,12 @@ impl BucklingReport {
     /// elastic eigenvalue of the model, and its meaning depends entirely on the
     /// reference load it was measured against.
     pub fn method(&self) -> &'static str {
-        "linear buckling"
+        self.provenance.method().as_str()
+    }
+
+    /// The full tag: solver, method, mode count and fingerprints.
+    pub fn provenance(&self) -> Provenance {
+        self.provenance
     }
 }
 
@@ -201,9 +207,13 @@ pub fn analyze_buckling(
         modes.push(shape);
     }
 
+    let factors: Vec<Real> = found.iter().map(|mode| mode.factor).collect();
+    let provenance =
+        Provenance::for_method(Method::Buckling, model, &factors).with_modes(found.len());
     Ok(BucklingReport {
         combination,
         modes: found,
+        provenance,
     })
 }
 

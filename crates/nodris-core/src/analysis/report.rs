@@ -15,7 +15,7 @@
 
 use crate::analysis::{
     assemble_stiffness, classify, reactions, solve, BuildError, Diagnostic, ElementSet, LoadError,
-    LoadPlan, SolveFailure, SolveStats,
+    LoadPlan, Method, Provenance, SolveFailure, SolveStats,
 };
 use crate::element::{ShellForces, DOF_PER_NODE};
 use crate::math::{Real, Vec3};
@@ -82,6 +82,7 @@ pub struct AnalysisReport {
     shells: Vec<ShellResult>,
     stats: SolveStats,
     diagnostics: Vec<Diagnostic>,
+    provenance: Provenance,
 }
 
 impl AnalysisReport {
@@ -152,6 +153,7 @@ impl AnalysisReport {
 
         let stats = SolveStats::of(&set).with_elapsed(elapsed);
         let diagnostics = classify(model, &stats);
+        let provenance = Provenance::for_method(Method::Linear, model, &displacement);
         Ok(Self {
             combination,
             nodes,
@@ -159,7 +161,13 @@ impl AnalysisReport {
             shells,
             stats,
             diagnostics,
+            provenance,
         })
+    }
+
+    /// What produced these results: solver, method and fingerprints.
+    pub fn provenance(&self) -> Provenance {
+        self.provenance
     }
 
     /// What the solve had to do: equations, removals, bandwidth and timing.
@@ -206,7 +214,7 @@ impl AnalysisReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::DiagnosticClass;
+    use crate::analysis::{DiagnosticClass, Method};
     use crate::model::{
         Combination, ElementKind, Load, LoadCase, LoadCaseId, Material, MaterialId, Member,
         NodalLoad, Node, Section, SectionId, Support, SupportDefinition, SupportDefinitionId,
@@ -322,6 +330,43 @@ mod tests {
             member.end_forces
         );
         assert!(report.shells().is_empty());
+    }
+
+    #[test]
+    fn three_methods_carry_distinct_tags() {
+        let model = cantilever_model();
+        let linear =
+            AnalysisReport::assemble(&model, CombinationId::new(5)).expect("a valid model");
+        let second_order = crate::analysis::p_delta(
+            &model,
+            CombinationId::new(5),
+            crate::analysis::PDelta::default(),
+        )
+        .expect("the cantilever has no axial load to buckle under");
+
+        assert_eq!(linear.provenance().method(), Method::Linear);
+        assert_eq!(second_order.provenance().method(), Method::PDelta);
+        assert_ne!(
+            linear.provenance().method(),
+            second_order.provenance().method()
+        );
+        // Same model, so the same model fingerprint. This cantilever carries no
+        // axial load, so the second-order iteration changes nothing: the two
+        // answers are equal and so are their fingerprints, which is the
+        // property a fingerprint should have.
+        assert_eq!(
+            linear.provenance().model_fingerprint(),
+            second_order.provenance().model_fingerprint()
+        );
+        assert_eq!(
+            linear.provenance().result_fingerprint(),
+            second_order.provenance().result_fingerprint()
+        );
+        assert!(linear.provenance().render().starts_with("nodris linear"));
+        assert!(second_order
+            .provenance()
+            .render()
+            .starts_with("nodris p-delta"));
     }
 
     #[test]

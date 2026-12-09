@@ -11,8 +11,8 @@
 //! instead of returning a number that looks like an answer.
 
 use crate::analysis::{
-    add_geometric, assemble_stiffness, solve, BuildError, ElementSet, LoadError, LoadPlan,
-    SolveFailure,
+    add_geometric, assemble_stiffness, solve, BuildError, ElementSet, LoadError, LoadPlan, Method,
+    Provenance, SolveFailure,
 };
 use crate::element::InitialStress;
 use crate::math::Real;
@@ -77,6 +77,7 @@ impl std::error::Error for PDeltaError {}
 pub struct PDeltaResult {
     displacement: Vec<Real>,
     iterations: usize,
+    provenance: Provenance,
 }
 
 impl PDeltaResult {
@@ -88,6 +89,11 @@ impl PDeltaResult {
     /// How many iterations the solution took, counting from the linear one.
     pub fn iterations(&self) -> usize {
         self.iterations
+    }
+
+    /// What produced this state: solver, method and fingerprints.
+    pub fn provenance(&self) -> Provenance {
+        self.provenance
     }
 }
 
@@ -122,9 +128,11 @@ pub fn p_delta(
         let change = relative_change(&displacement, &next);
         displacement = next;
         if change <= settings.tolerance {
+            let provenance = Provenance::for_method(Method::PDelta, model, &displacement);
             return Ok(PDeltaResult {
                 displacement,
                 iterations: step + 1,
+                provenance,
             });
         }
     }
