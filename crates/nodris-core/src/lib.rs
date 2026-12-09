@@ -27,6 +27,7 @@ pub mod element;
 pub mod math;
 pub mod model;
 pub mod modeling;
+pub mod section;
 pub mod spline;
 pub mod steel;
 pub mod tie;
