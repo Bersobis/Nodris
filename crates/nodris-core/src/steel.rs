@@ -1220,3 +1220,258 @@ mod ltb_tests {
         }
     }
 }
+
+/// The shape of a member's bending moment between its restraints.
+///
+/// The diagram sets `Cm`, the equivalent uniform moment factor. It is an input
+/// rather than a default because it is the difference between a check at 0.95
+/// and one at 1.0, and a reader has to see which diagram was assumed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MomentDiagram {
+    /// A constant moment along the member.
+    Uniform,
+    /// A parabolic diagram, as a uniformly distributed load produces.
+    Parabolic,
+    /// A triangular diagram, zero at one end.
+    Triangular,
+}
+
+impl MomentDiagram {
+    /// Every diagram, in the order a picker should list them.
+    pub const ALL: [Self; 3] = [Self::Uniform, Self::Parabolic, Self::Triangular];
+
+    /// The equivalent uniform moment factor `Cm`, EN 1993-1-1 Table B.3.
+    pub fn cm(self) -> Real {
+        match self {
+            Self::Uniform => 1.0,
+            Self::Parabolic => 0.95,
+            Self::Triangular => 0.90,
+        }
+    }
+
+    /// The name used in a report.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Uniform => "uniform",
+            Self::Parabolic => "parabolic",
+            Self::Triangular => "triangular",
+        }
+    }
+}
+
+/// Everything a 6.3.3 interaction check needs.
+///
+/// Written out rather than defaulted: a beam-column check that hides a
+/// slenderness or a `Cm` is the kind of result that reads as an answer and is
+/// not one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InteractionInput {
+    /// Design axial force, compression positive, in kN.
+    pub n_ed: Real,
+    /// Design moment about the strong axis, in kN·m.
+    pub m_y_ed: Real,
+    /// Design moment about the weak axis, in kN·m.
+    pub m_z_ed: Real,
+    /// Plastic axial resistance, in kN.
+    pub n_pl: Real,
+    /// Plastic moment about the strong axis, in kN·m.
+    pub m_pl_y: Real,
+    /// Plastic moment about the weak axis, in kN·m.
+    pub m_pl_z: Real,
+    /// Reduction factor for flexural buckling about y.
+    pub chi_y: Real,
+    /// Reduction factor for flexural buckling about z.
+    pub chi_z: Real,
+    /// Reduction factor for lateral-torsional buckling, one when restrained.
+    pub chi_lt: Real,
+    /// Slenderness about the strong axis.
+    pub slenderness_y: Real,
+    /// Equivalent uniform moment factor about y.
+    pub cm_y: Real,
+    /// Equivalent uniform moment factor about z.
+    pub cm_z: Real,
+    /// Partial factors for the resistance.
+    pub factors: PartialFactors,
+}
+
+/// The two interaction expressions of 6.3.3(4), and which one governs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InteractionCheck {
+    /// Utilisation of expression 6.61, buckling about the strong axis.
+    pub utilisation_y: Real,
+    /// Utilisation of expression 6.62, buckling about the weak axis.
+    pub utilisation_z: Real,
+    /// The interaction factor `kyy`.
+    pub k_yy: Real,
+    /// The interaction factor `kzy`.
+    pub k_zy: Real,
+    /// The axis whose expression governs.
+    pub governing: Axis,
+}
+
+impl InteractionCheck {
+    /// The larger of the two utilisations.
+    pub fn utilisation(&self) -> Real {
+        self.utilisation_y.max(self.utilisation_z)
+    }
+
+    /// True when both expressions are satisfied.
+    pub fn passes(&self) -> bool {
+        self.utilisation() <= 1.0
+    }
+}
+
+/// Axial plus bending interaction, EN 1993-1-1 6.3.3(4).
+///
+/// Uses the simplified interaction factors of Table B.1 for a rolled I section
+/// of class 1 or 2, which is what the expression below states:
+///
+/// ```text
+/// kyy = Cmy (1 + 0.6 λ̄y n_y)   capped at   Cmy (1 + 0.6 n_y)
+/// kzy = 0.8 kyy
+/// n_y = NEd / (χy Npl/γM1)     m_y = My,Ed / (χLT Mpl,y/γM1)
+/// ```
+///
+/// The check exists because each half can pass on its own: a column at 0.6 of
+/// its buckling resistance and a moment at 0.6 of its plastic moment is not at
+/// 0.6 of anything.
+pub fn interaction_check(input: &InteractionInput) -> InteractionCheck {
+    let gamma = input.factors.gamma_m1;
+    let n_y = input.n_ed / (input.chi_y * input.n_pl / gamma);
+    let n_z = input.n_ed / (input.chi_z * input.n_pl / gamma);
+    let m_y = input.m_y_ed / (input.chi_lt * input.m_pl_y / gamma);
+    let m_z = input.m_z_ed / (input.chi_lt * input.m_pl_z / gamma);
+
+    let k_yy = {
+        let with_slenderness = input.cm_y * (1.0 + 0.6 * input.slenderness_y * n_y);
+        let ceiling = input.cm_y * (1.0 + 0.6 * n_y);
+        with_slenderness.min(ceiling)
+    };
+    let k_zy = 0.8 * k_yy;
+    let k_zz = input.cm_z * (1.0 + 0.6 * input.slenderness_y * n_z);
+
+    let utilisation_y = n_y + k_yy * m_y + k_zy * m_z;
+    let utilisation_z = n_z + k_zy * m_y + k_zz * m_z;
+
+    InteractionCheck {
+        utilisation_y,
+        utilisation_z,
+        k_yy,
+        k_zy,
+        governing: if utilisation_y >= utilisation_z {
+            Axis::Y
+        } else {
+            Axis::Z
+        },
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+
+    /// A beam-column on the IPE 300 of the rest of the suite, at S355.
+    fn beam_column() -> InteractionInput {
+        InteractionInput {
+            n_ed: 500.0,
+            m_y_ed: 80.0,
+            m_z_ed: 0.0,
+            n_pl: 1909.9,
+            m_pl_y: 213.74,
+            m_pl_z: 62.28,
+            chi_y: 0.918,
+            chi_z: 0.5,
+            chi_lt: 1.0,
+            slenderness_y: 0.4201,
+            cm_y: MomentDiagram::Parabolic.cm(),
+            cm_z: MomentDiagram::Uniform.cm(),
+            factors: PartialFactors::default(),
+        }
+    }
+
+    #[test]
+    fn a_beam_column_matches_the_worked_example() {
+        let check = interaction_check(&beam_column());
+
+        // n_y = 500/(0.918·1909.9) = 0.2852
+        // kyy = 0.95(1 + 0.6·0.4201·0.2852) = 1.0183
+        // m_y = 80/213.74 = 0.3743
+        // 6.61: 0.2852 + 1.0183·0.3743 = 0.6664
+        assert!((check.k_yy - 1.0183).abs() < 0.001, "{check:?}");
+        assert!((check.utilisation_y - 0.6664).abs() < 0.002, "{check:?}");
+
+        // kzy = 0.8 kyy = 0.8146; n_z = 500/(0.5·1909.9) = 0.5236
+        // 6.62: 0.5236 + 0.8146·0.3743 = 0.8285
+        assert!((check.k_zy - 0.8146).abs() < 0.001, "{check:?}");
+        assert!((check.utilisation_z - 0.8285).abs() < 0.002, "{check:?}");
+
+        assert_eq!(check.governing, Axis::Z);
+        assert!(check.passes());
+    }
+
+    #[test]
+    fn each_half_can_pass_while_the_pair_does_not() {
+        let mut input = beam_column();
+        // Each utilisation alone is below one: 0.55 of the buckling
+        // resistance and 0.9 of the plastic moment.
+        input.n_ed = 0.55 * input.chi_y * input.n_pl;
+        input.m_y_ed = 0.9 * input.m_pl_y;
+        let check = interaction_check(&input);
+
+        let n_ratio = input.n_ed / (input.chi_y * input.n_pl);
+        let m_ratio = input.m_y_ed / input.m_pl_y;
+        assert!(n_ratio < 1.0 && m_ratio < 1.0, "{n_ratio} {m_ratio}");
+        assert!(!check.passes(), "{check:?}");
+    }
+
+    #[test]
+    fn the_cm_factor_is_the_callers_to_choose() {
+        let mut uniform = beam_column();
+        uniform.cm_y = MomentDiagram::Uniform.cm();
+        let mut parabolic = beam_column();
+        parabolic.cm_y = MomentDiagram::Parabolic.cm();
+
+        let uniform_check = interaction_check(&uniform);
+        let parabolic_check = interaction_check(&parabolic);
+        assert!(uniform_check.k_yy > parabolic_check.k_yy);
+        assert!(uniform_check.utilisation() > parabolic_check.utilisation());
+    }
+
+    #[test]
+    fn the_slenderness_term_is_capped_at_one() {
+        // A very stocky column with a large slenderness ratio: the cap keeps
+        // kyy from growing without bound.
+        let mut input = beam_column();
+        input.slenderness_y = 10.0;
+        input.n_ed = 0.5 * input.chi_y * input.n_pl;
+        let check = interaction_check(&input);
+
+        let n_y = 0.5;
+        let ceiling = input.cm_y * (1.0 + 0.6 * n_y);
+        assert!((check.k_yy - ceiling).abs() < 1.0e-12, "{check:?}");
+    }
+
+    #[test]
+    fn an_axial_only_member_reduces_to_the_buckling_check() {
+        let mut input = beam_column();
+        input.m_y_ed = 0.0;
+        input.m_z_ed = 0.0;
+        let check = interaction_check(&input);
+
+        // With no moment the utilisation is the axial ratio alone.
+        assert!(
+            (check.utilisation_y - input.n_ed / (input.chi_y * input.n_pl)).abs() < 1.0e-12,
+            "{check:?}"
+        );
+        assert!(check.utilisation_z > check.utilisation_y);
+    }
+
+    #[test]
+    fn every_diagram_has_a_name_and_a_factor() {
+        for diagram in MomentDiagram::ALL {
+            assert!(!diagram.as_str().is_empty());
+            assert!(diagram.cm() > 0.0 && diagram.cm() <= 1.0);
+        }
+        assert_eq!(MomentDiagram::Uniform.cm(), 1.0);
+    }
+}
