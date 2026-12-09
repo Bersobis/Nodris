@@ -109,6 +109,67 @@ export component RibbonPanel inherits Rectangle {
     }
 }
 
+/// One row of the model tree. A section row is bold; a child row is dimmed
+/// while no model is open, because the list behind it is empty.
+export component TreeRow inherits Rectangle {
+    in property <string> label: "";
+    in property <int> depth: 0;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 22px;
+    background: root.active ? Theme.slot-bg : (row-ta.has-hover ? Theme.slot-deep : transparent);
+
+    Text {
+        x: 10px + root.depth * 14px;
+        width: parent.width - 16px - root.depth * 14px;
+        height: 100%;
+        text: root.label;
+        color: root.active ? Theme.text-light : (root.enabled ? Theme.text-dim : #7D8F97);
+        font-size: Theme.label-size;
+        font-family: Theme.ui-font;
+        font-weight: root.depth == 0 ? 700 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    row-ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// A small switch in the viewport strip. It sits on sand, so it takes ink.
+export component ViewPill inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> on: false;
+    callback clicked;
+
+    height: 20px;
+    width: pill-text.preferred-width + 16px;
+    border-radius: Theme.radius-sm;
+    background: root.on ? Theme.readout-bg : transparent;
+    border-width: 1px;
+    border-color: root.on ? Theme.ink-dim : #ADA797;
+
+    pill-text := Text {
+        text: root.label;
+        color: root.on ? Theme.text-light : Theme.ink;
+        font-size: Theme.label-size;
+        font-family: Theme.ui-font;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
 /// One command on the left rail.
 export component RailEntry inherits Rectangle {
     in property <string> label: "";
@@ -282,7 +343,7 @@ export component RotaryDial inherits Rectangle {
     in-out property <float> value: 0.5;
     callback edited(float);
 
-    width: 92px;
+    width: 88px;
     height: root.dial-size + 32px;
 
     // 135 degrees is lower left; the arc runs clockwise for 270 degrees.
@@ -417,7 +478,7 @@ export component SlotFader inherits Rectangle {
     in-out property <float> value: 0.5;
     callback edited(float);
 
-    width: 44px;
+    width: 38px;
     height: 108px;
 
     Rectangle {

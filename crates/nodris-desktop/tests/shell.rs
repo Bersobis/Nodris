@@ -80,9 +80,32 @@ fn the_shell_keeps_its_vocabulary_in_one_place() {
     // Every word the window shows comes from the shell's constants, so the
     // headless output and the window cannot disagree.
     let text = headless();
-    let counts = ["title: ", "model: ", "tabs: ", "rail: ", "body: ", "note: "]
-        .iter()
-        .filter(|prefix| text.lines().any(|line| line.starts_with(**prefix)))
-        .count();
-    assert_eq!(counts, 6, "{text}");
+    let counts = [
+        "title: ",
+        "model: ",
+        "tree-title: ",
+        "tree: ",
+        "units: ",
+        "tabs: ",
+        "rail: ",
+        "body: ",
+        "note: ",
+    ]
+    .iter()
+    .filter(|prefix| text.lines().any(|line| line.starts_with(**prefix)))
+    .count();
+    assert_eq!(counts, 9, "{text}");
+}
+
+#[test]
+fn the_tree_names_its_sections() {
+    let text = headless();
+    let tree = text
+        .lines()
+        .find(|line| line.starts_with("tree: "))
+        .expect("a tree line");
+    assert_eq!(
+        tree,
+        "tree: Structure, Nodes, Members, Loads, Load cases, Analysis, Design"
+    );
 }

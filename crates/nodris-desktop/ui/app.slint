@@ -1,15 +1,15 @@
 // The workbench shell.
 //
-// Two languages meet here. The frame is the desktop tool the project has always
-// had: a ribbon of commands, a rail, a status bar with the drawing modes. The
-// body inside it is the instrument: dark slate model space, stone faceplates,
-// orange for what you change, mint for what the solver owns.
+// Two languages meet here. The frame is Stodola's workspace: a ribbon of
+// commands, a model tree on the left, a viewport strip of view switches, and a
+// status bar with the command and the units. The body inside it is the
+// instrument: dark slate model space, stone faceplates, orange for what you
+// change, mint for what the solver owns.
 //
 // Words arrive from Rust so the window speaks the same terms as the model. This
-// file owns geometry, colour and local control state only.
-//
-// A readout never shows a number this build has not measured. The solver is not
-// linked to the window yet, so Solve reports that in the viewport.
+// file owns geometry, colour and local control state only. A readout never
+// shows a number this build has not measured: the solver is not linked yet, so
+// Solve reports that in the viewport.
 
 import { Theme } from "theme.slint";
 import {
@@ -25,6 +25,8 @@ import {
     EnvelopeCard,
     RibbonTile,
     RibbonPanel,
+    TreeRow,
+    ViewPill,
 } from "widgets.slint";
 
 export component AppWindow inherits Window {
@@ -34,17 +36,29 @@ export component AppWindow inherits Window {
     in property <string> empty-text;
     in property <string> model-name;
     in property <string> note-text;
+    in property <string> units-text;
 
-    // Which mode and which rail command are current. UI state, not model state.
+    // The model tree, as labels and depths, plus the title of its dock.
+    in property <string> tree-title;
+    in property <[string]> tree-labels;
+    in property <[int]> tree-depths;
+
+    // Which mode, rail command and tree row are current. UI state, not model
+    // state.
     in-out property <int> active-tab: 0;
     in-out property <int> active-rail: 0;
+    in-out property <int> tree-selected: 0;
 
-    // The ribbon command that the model space will carry out next, and the
-    // drawing modes the status bar shows.
+    // The ribbon command that the model space will carry out next.
     in-out property <string> armed: "none";
-    in-out property <bool> snap: true;
-    in-out property <bool> ortho: false;
+
+    // View switches. They apply to the model space as soon as it has something
+    // to show.
+    in-out property <int> camera: 3;
     in-out property <bool> grid: true;
+    in-out property <bool> show-bars: true;
+    in-out property <bool> show-shells: true;
+    in-out property <bool> show-supports: true;
 
     // Load case slots. One case is current; Solo and Mute live in the slot.
     in-out property <int> active-slot: 0;
@@ -78,8 +92,8 @@ export component AppWindow inherits Window {
     callback run-solve();
 
     title: root.title-text;
-    width: 1240px;
-    height: 900px;
+    width: 1300px;
+    height: 940px;
     background: Theme.bezel-dark;
 
     VerticalLayout {
@@ -139,8 +153,9 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Ribbon. The commands of the current mode, one plate per group. The
-        // armed command keeps a dark capsule, the same mark as a live readout.
+        // Ribbon. The commands of the current mode, one stone plate per group,
+        // each command a glyph over its name, as in the workspace this shell
+        // grew from.
         Rectangle {
             height: Theme.ribbon-height;
             background: Theme.rack-stone;
@@ -150,58 +165,100 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding-left: 8px;
                 padding-right: 8px;
-                padding-top: 4px;
-                padding-bottom: 4px;
+                padding-top: 2px;
+                padding-bottom: 2px;
                 spacing: 6px;
 
                 if root.active-tab == 0 : RibbonPanel {
                     caption: "File";
-                    width: 186px;
+                    width: 206px;
                     RibbonTile { glyph: "+"; label: "New"; armed: root.armed == "New"; clicked => { root.armed = "New"; } }
                     RibbonTile { glyph: "▤"; label: "Open"; armed: root.armed == "Open"; clicked => { root.armed = "Open"; } }
                     RibbonTile { glyph: "▣"; label: "Save"; armed: root.armed == "Save"; clicked => { root.armed = "Save"; } }
                 }
 
+                if root.active-tab == 0 : RibbonPanel {
+                    caption: "Model";
+                    width: 146px;
+                    RibbonTile { glyph: "ⓘ"; label: "Properties"; armed: root.armed == "Properties"; clicked => { root.armed = "Properties"; } }
+                    RibbonTile { glyph: "≡"; label: "Cases"; armed: root.armed == "Cases"; clicked => { root.armed = "Cases"; } }
+                }
+
                 if root.active-tab == 1 : RibbonPanel {
                     caption: "Geometry";
-                    width: 186px;
+                    width: 206px;
                     RibbonTile { glyph: "●"; label: "Node"; armed: root.armed == "Node"; clicked => { root.armed = "Node"; } }
                     RibbonTile { glyph: "│"; label: "Member"; armed: root.armed == "Member"; clicked => { root.armed = "Member"; } }
                     RibbonTile { glyph: "▭"; label: "Area"; armed: root.armed == "Area"; clicked => { root.armed = "Area"; } }
                 }
 
+                if root.active-tab == 1 : RibbonPanel {
+                    caption: "Modify";
+                    width: 146px;
+                    RibbonTile { glyph: "✥"; label: "Move"; armed: root.armed == "Move"; clicked => { root.armed = "Move"; } }
+                    RibbonTile { glyph: "⧉"; label: "Copy"; armed: root.armed == "Copy"; clicked => { root.armed = "Copy"; } }
+                }
+
                 if root.active-tab == 2 : RibbonPanel {
                     caption: "Loads";
-                    width: 186px;
+                    width: 206px;
                     RibbonTile { glyph: "↓"; label: "Nodal"; armed: root.armed == "Nodal load"; clicked => { root.armed = "Nodal load"; } }
                     RibbonTile { glyph: "≡"; label: "Line"; armed: root.armed == "Line load"; clicked => { root.armed = "Line load"; } }
                     RibbonTile { glyph: "▨"; label: "Area"; armed: root.armed == "Area load"; clicked => { root.armed = "Area load"; } }
                 }
 
+                if root.active-tab == 2 : RibbonPanel {
+                    caption: "Sets";
+                    width: 146px;
+                    RibbonTile { glyph: "Σ"; label: "Combine"; armed: root.armed == "Combination"; clicked => { root.armed = "Combination"; } }
+                    RibbonTile { glyph: "▽"; label: "Self wt"; armed: root.armed == "Self weight"; clicked => { root.armed = "Self weight"; } }
+                }
+
                 if root.active-tab == 3 : RibbonPanel {
                     caption: "Analysis";
-                    width: 186px;
+                    width: 206px;
                     RibbonTile { glyph: "▶"; label: "Solve"; armed: root.armed == "Solve"; clicked => { root.armed = "Solve"; root.run-solve(); } }
                     RibbonTile { glyph: "Σ"; label: "Envelopes"; armed: root.armed == "Envelopes"; clicked => { root.armed = "Envelopes"; } }
                     RibbonTile { glyph: "∿"; label: "Modes"; armed: root.armed == "Modes"; clicked => { root.armed = "Modes"; } }
                 }
 
+                if root.active-tab == 3 : RibbonPanel {
+                    caption: "Report";
+                    width: 146px;
+                    RibbonTile { glyph: "▦"; label: "Report"; armed: root.armed == "Report"; clicked => { root.armed = "Report"; } }
+                    RibbonTile { glyph: "⇩"; label: "Export"; armed: root.armed == "Export"; clicked => { root.armed = "Export"; } }
+                }
+
                 if root.active-tab == 4 : RibbonPanel {
                     caption: "Design";
-                    width: 130px;
+                    width: 146px;
                     RibbonTile { glyph: "▥"; label: "Steel"; armed: root.armed == "Steel check"; clicked => { root.armed = "Steel check"; } }
                     RibbonTile { glyph: "▦"; label: "Concrete"; armed: root.armed == "Concrete check"; clicked => { root.armed = "Concrete check"; } }
                 }
 
+                if root.active-tab == 4 : RibbonPanel {
+                    caption: "Output";
+                    width: 146px;
+                    RibbonTile { glyph: "▤"; label: "Report"; armed: root.armed == "Design report"; clicked => { root.armed = "Design report"; } }
+                    RibbonTile { glyph: "Σ"; label: "Ratios"; armed: root.armed == "Ratios"; clicked => { root.armed = "Ratios"; } }
+                }
+
                 if root.active-tab == 5 : RibbonPanel {
                     caption: "View";
-                    width: 186px;
+                    width: 206px;
                     RibbonTile { glyph: "⤢"; label: "Fit"; armed: root.armed == "Fit"; clicked => { root.armed = "Fit"; } }
                     RibbonTile { glyph: "◇"; label: "Wire"; armed: root.armed == "Wireframe"; clicked => { root.armed = "Wireframe"; } }
                     RibbonTile { glyph: "◧"; label: "Shaded"; armed: root.armed == "Shaded"; clicked => { root.armed = "Shaded"; } }
                 }
 
-                Rectangle { }
+                if root.active-tab == 5 : RibbonPanel {
+                    caption: "Camera";
+                    width: 146px;
+                    RibbonTile { glyph: "⟲"; label: "Orbit"; armed: root.armed == "Orbit"; clicked => { root.armed = "Orbit"; } }
+                    RibbonTile { glyph: "✥"; label: "Pan"; armed: root.armed == "Pan"; clicked => { root.armed = "Pan"; } }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
             }
         }
 
@@ -211,542 +268,617 @@ export component AppWindow inherits Window {
             horizontal-stretch: 1;
             vertical-stretch: 1;
 
-        HorizontalLayout {
-            width: 100%;
-            height: 100%;
-            spacing: 2px;
-
-            // Rail: one command per entry.
-            Rectangle {
-                width: Theme.rail-width;
-                background: Theme.bezel-dark;
-
-                VerticalLayout {
-                    padding-top: 4px;
-                    spacing: 2px;
-
-                    for entry[idx] in root.rail : RailEntry {
-                        label: entry;
-                        active: root.active-rail == idx;
-                        clicked => { root.active-rail = idx; }
-                    }
-
-                    Rectangle { }
-                }
-            }
-
-            VerticalLayout {
-                horizontal-stretch: 1;
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
                 spacing: 2px;
 
-                // Viewports.
-                HorizontalLayout {
-                    horizontal-stretch: 1;
-                    vertical-stretch: 1;
-                    spacing: 2px;
+                // Model tree. The sections are always named; the children are
+                // dimmed while no model is open.
+                Rectangle {
+                    width: Theme.tree-width;
+                    background: Theme.slot-deep;
 
                     VerticalLayout {
-                        horizontal-stretch: 6;
+                        spacing: 0px;
 
-                        // Model space. The two hairlines keep a coordinate frame
-                        // visible while the space is empty.
                         Rectangle {
-                            vertical-stretch: 1;
-                            background: Theme.viewport-bg;
+                            height: 24px;
+                            background: Theme.rack-stone;
+
+                            Text {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: 100%;
+                                text: root.tree-title;
+                                color: Theme.ink;
+                                font-size: Theme.label-size;
+                                font-family: Theme.ui-font;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        VerticalLayout {
+                            padding-top: 4px;
+
+                            for label[idx] in root.tree-labels : TreeRow {
+                                label: label;
+                                depth: root.tree-depths[idx];
+                                active: root.tree-selected == idx;
+                                enabled: root.tree-depths[idx] == 0;
+                                clicked => { root.tree-selected = idx; }
+                            }
+
+                            Rectangle { }
+                        }
+                    }
+                }
+
+                // Rail: one command per entry.
+                Rectangle {
+                    width: Theme.rail-width;
+                    background: Theme.bezel-dark;
+
+                    VerticalLayout {
+                        padding-top: 4px;
+                        spacing: 2px;
+
+                        for entry[idx] in root.rail : RailEntry {
+                            label: entry;
+                            active: root.active-rail == idx;
+                            clicked => { root.active-rail = idx; }
+                        }
+
+                        Rectangle { }
+                    }
+                }
+
+                VerticalLayout {
+                    width: parent.width - Theme.tree-width - Theme.rail-width - 4px;
+                    spacing: 2px;
+
+                    // Viewport strip. The view switches sit on sand, as the
+                    // workspace's viewport toolbar does.
+                    Rectangle {
+                        width: 100%;
+                        height: Theme.strip-height-small;
+                        background: Theme.toolbar-sand;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 3px;
+                            padding-bottom: 3px;
+                            spacing: 4px;
+
+                            ViewPill { label: "Top"; on: root.camera == 0; clicked => { root.camera = 0; } }
+                            ViewPill { label: "Front"; on: root.camera == 1; clicked => { root.camera = 1; } }
+                            ViewPill { label: "Side"; on: root.camera == 2; clicked => { root.camera = 2; } }
+                            ViewPill { label: "Persp"; on: root.camera == 3; clicked => { root.camera = 3; } }
+
+                            Rectangle { width: 1px; height: 14px; background: #ADA797; }
+
+                            ViewPill { label: "Fit"; on: false; clicked => { root.armed = "Fit"; } }
+                            ViewPill { label: "Grid"; on: root.grid; clicked => { root.grid = !root.grid; } }
+                            ViewPill { label: "Bars"; on: root.show-bars; clicked => { root.show-bars = !root.show-bars; } }
+                            ViewPill { label: "Shell"; on: root.show-shells; clicked => { root.show-shells = !root.show-shells; } }
+                            ViewPill { label: "Supports"; on: root.show-supports; clicked => { root.show-supports = !root.show-supports; } }
+
+                            Rectangle { horizontal-stretch: 1; }
+
+                            Text {
+                                text: "No model";
+                                color: Theme.ink-dim;
+                                font-size: Theme.small-size;
+                                font-family: Theme.ui-font;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Viewports.
+                    HorizontalLayout {
+                        width: 100%;
+                        vertical-stretch: 1;
+                        spacing: 2px;
+
+                        VerticalLayout {
+                            width: 62%;
+
+                            // Model space. The two hairlines keep a coordinate
+                            // frame while the space is empty; Grid hides them.
+                            Rectangle {
+                                vertical-stretch: 1;
+                                background: Theme.viewport-bg;
+
+                                if root.grid : Rectangle {
+                                    y: parent.height * 0.5;
+                                    width: 100%;
+                                    height: 1px;
+                                    background: Theme.grid-line;
+                                }
+
+                                if root.grid : Rectangle {
+                                    x: parent.width * 0.5;
+                                    width: 1px;
+                                    height: 100%;
+                                    background: Theme.grid-line;
+                                }
+
+                                Text {
+                                    text: root.empty-text;
+                                    color: Theme.text-dim;
+                                    font-size: 14px;
+                                    font-family: Theme.ui-font;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                if root.note-text != "" : Text {
+                                    y: parent.height / 2 + 24px;
+                                    width: 100%;
+                                    height: 18px;
+                                    text: root.note-text;
+                                    color: Theme.accent-coral;
+                                    font-size: Theme.label-size;
+                                    font-family: Theme.ui-font;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            // Sand action bar: the high visibility triggers.
+                            Rectangle {
+                                height: Theme.action-height;
+                                background: Theme.toolbar-sand;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+                                    spacing: 10px;
+
+                                    Rectangle {
+                                        width: solve-label.preferred-width + 28px;
+                                        height: 22px;
+                                        border-radius: Theme.radius-sm;
+                                        background: solve-ta.has-hover ? Theme.accent-orange : Theme.accent-coral;
+
+                                        solve-label := Text {
+                                            text: "Solve";
+                                            color: Theme.ink;
+                                            font-size: Theme.ui-size;
+                                            font-family: Theme.ui-font;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            width: 100%;
+                                            height: 100%;
+                                        }
+
+                                        solve-ta := TouchArea {
+                                            clicked => { root.armed = "Solve"; root.run-solve(); }
+                                        }
+                                    }
+
+                                    Segmented {
+                                        options: ["Linear", "P-delta", "Buckling"];
+                                        selected: root.solver-mode;
+                                        picked(index) => { root.solver-mode = index; }
+                                    }
+
+                                    Rectangle { horizontal-stretch: 1; }
+
+                                    Text {
+                                        text: "Solve time";
+                                        color: Theme.ink-dim;
+                                        font-size: Theme.label-size;
+                                        font-family: Theme.ui-font;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Readout { value: "no run"; readout-width: 82px; }
+                                }
+                            }
+                        }
+
+                        // XY pad: drag the handle to place a control point.
+                        Rectangle {
+                            width: 38%;
+                            background: Theme.pad-bg;
 
                             Rectangle {
-                                y: parent.height * 0.5;
+                                x: root.pad-x * parent.width;
+                                width: 1px;
+                                height: 100%;
+                                background: Theme.grid-line;
+                            }
+
+                            Rectangle {
+                                y: root.pad-y * parent.height;
                                 width: 100%;
                                 height: 1px;
                                 background: Theme.grid-line;
                             }
 
                             Rectangle {
-                                x: parent.width * 0.5;
-                                width: 1px;
-                                height: 100%;
-                                background: Theme.grid-line;
-                            }
-
-                            Text {
-                                text: root.empty-text;
-                                color: Theme.text-dim;
-                                font-size: 14px;
-                                font-family: Theme.ui-font;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-
-                            if root.note-text != "" : Text {
-                                y: parent.height / 2 + 24px;
-                                width: 100%;
-                                height: 18px;
-                                text: root.note-text;
-                                color: Theme.accent-coral;
-                                font-size: Theme.label-size;
-                                font-family: Theme.ui-font;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        // Sand action bar: the high visibility triggers.
-                        Rectangle {
-                            height: Theme.action-height;
-                            background: Theme.toolbar-sand;
-
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                padding-top: 6px;
-                                padding-bottom: 6px;
-                                spacing: 10px;
+                                width: 20px;
+                                height: 20px;
+                                border-radius: 10px;
+                                border-width: 1.5px;
+                                border-color: Theme.accent-coral;
+                                background: transparent;
+                                x: root.pad-x * parent.width - 10px;
+                                y: root.pad-y * parent.height - 10px;
 
                                 Rectangle {
-                                    width: solve-label.preferred-width + 28px;
-                                    height: 22px;
-                                    border-radius: Theme.radius-sm;
-                                    background: solve-ta.has-hover ? Theme.accent-orange : Theme.accent-coral;
-
-                                    solve-label := Text {
-                                        text: "Solve";
-                                        color: Theme.ink;
-                                        font-size: Theme.ui-size;
-                                        font-family: Theme.ui-font;
-                                        font-weight: 700;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                        width: 100%;
-                                        height: 100%;
-                                    }
-
-                                    solve-ta := TouchArea {
-                                        clicked => { root.armed = "Solve"; root.run-solve(); }
-                                    }
-                                }
-
-                                Segmented {
-                                    options: ["Linear", "P-delta", "Buckling"];
-                                    selected: root.solver-mode;
-                                    picked(index) => { root.solver-mode = index; }
-                                }
-
-                                Rectangle { horizontal-stretch: 1; }
-
-                                Text {
-                                    text: "Solve time";
-                                    color: Theme.ink-dim;
-                                    font-size: Theme.label-size;
-                                    font-family: Theme.ui-font;
-                                    vertical-alignment: center;
-                                }
-
-                                Readout { value: "no run"; readout-width: 82px; }
-                            }
-                        }
-                    }
-
-                    // XY pad: drag the handle to place a control point.
-                    Rectangle {
-                        horizontal-stretch: 4;
-                        background: Theme.pad-bg;
-
-                        Rectangle {
-                            x: root.pad-x * parent.width;
-                            width: 1px;
-                            height: 100%;
-                            background: Theme.grid-line;
-                        }
-
-                        Rectangle {
-                            y: root.pad-y * parent.height;
-                            width: 100%;
-                            height: 1px;
-                            background: Theme.grid-line;
-                        }
-
-                        Rectangle {
-                            width: 20px;
-                            height: 20px;
-                            border-radius: 10px;
-                            border-width: 1.5px;
-                            border-color: Theme.accent-coral;
-                            background: transparent;
-                            x: root.pad-x * parent.width - 10px;
-                            y: root.pad-y * parent.height - 10px;
-
-                            Rectangle {
-                                width: 5px;
-                                height: 5px;
-                                border-radius: 2.5px;
-                                background: Theme.text-light;
-                                x: 6px;
-                                y: 6px;
-                            }
-                        }
-
-                        Text {
-                            x: 10px;
-                            y: 10px;
-                            height: 14px;
-                            text: "XY pad";
-                            color: Theme.text-dim;
-                            font-size: Theme.small-size;
-                            font-family: Theme.ui-font;
-                            font-weight: 600;
-                        }
-
-                        TouchArea {
-                            width: 100%;
-                            height: 100%;
-                            moved => {
-                                if (self.pressed) {
-                                    root.pad-x = Math.clamp((self.mouse-x / 1px) / (self.width / 1px), 0.0, 1.0);
-                                    root.pad-y = Math.clamp((self.mouse-y / 1px) / (self.height / 1px), 0.0, 1.0);
+                                    width: 5px;
+                                    height: 5px;
+                                    border-radius: 2.5px;
+                                    background: Theme.text-light;
+                                    x: 6px;
+                                    y: 6px;
                                 }
                             }
-                            clicked => {
-                                root.pad-x = Math.clamp((self.mouse-x / 1px) / (self.width / 1px), 0.0, 1.0);
-                                root.pad-y = Math.clamp((self.mouse-y / 1px) / (self.height / 1px), 0.0, 1.0);
-                            }
-                        }
-                    }
-                }
-
-                // Faceplate rack.
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: Theme.rack-height;
-                    background: Theme.rack-stone;
-                    border-width: 1px;
-                    border-color: #B4B5B0;
-
-                    HorizontalLayout {
-                        padding: 8px;
-
-                        // Load cases.
-                        Rectangle {
-                            width: Theme.slot-column;
-                            background: Theme.slot-bg;
-                            border-radius: Theme.radius-md;
-
-                            VerticalLayout {
-                                padding: 7px;
-                                spacing: 4px;
-
-                                Text {
-                                    height: 14px;
-                                    text: "Load cases";
-                                    color: Theme.text-dim;
-                                    font-size: Theme.small-size;
-                                    font-family: Theme.ui-font;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
-
-                                LoadSlot {
-                                    number: 1;
-                                    label: "Dead";
-                                    current: root.active-slot == 0;
-                                    clicked => { root.active-slot = 0; }
-                                }
-
-                                LoadSlot {
-                                    number: 2;
-                                    label: "Live";
-                                    current: root.active-slot == 1;
-                                    clicked => { root.active-slot = 1; }
-                                }
-
-                                LoadSlot {
-                                    number: 3;
-                                    label: "Wind +X";
-                                    current: root.active-slot == 2;
-                                    clicked => { root.active-slot = 2; }
-                                }
-
-                                LoadSlot {
-                                    number: 4;
-                                    label: "Seismic";
-                                    current: root.active-slot == 3;
-                                    clicked => { root.active-slot = 3; }
-                                }
-
-                                Rectangle { }
-                            }
-                        }
-
-                        // Module A: element and mesh.
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            padding-left: 14px;
-                            padding-top: 10px;
-                            spacing: 8px;
 
                             Text {
-                                height: 16px;
-                                text: "Element & mesh";
-                                color: Theme.ink;
-                                font-size: Theme.ui-size;
-                                font-family: Theme.ui-font;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
-
-                            HorizontalLayout {
-                                spacing: 14px;
-
-                                Segmented {
-                                    options: ["Frame", "Shell", "IGA"];
-                                    selected: root.element-mode;
-                                    picked(index) => { root.element-mode = index; }
-                                }
-
-                                PillSwitch {
-                                    label: "Shear";
-                                    checked: root.shear-deflection;
-                                    toggled(value) => { root.shear-deflection = value; }
-                                }
-
-                                PillSwitch {
-                                    label: "Geom. K";
-                                    checked: root.geometric-stiffness;
-                                    toggled(value) => { root.geometric-stiffness = value; }
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: 16px;
-
-                                RotaryDial {
-                                    label: "Mesh";
-                                    dial-size: 48px;
-                                    value: root.mesh-refinement;
-                                    edited(value) => { root.mesh-refinement = value; }
-                                }
-
-                                RotaryDial {
-                                    label: "Deflection";
-                                    dial-size: 48px;
-                                    value: root.deflection-scale;
-                                    value-text: "x\{Math.round(root.deflection-scale * 20) / 10}";
-                                    edited(value) => { root.deflection-scale = value; }
-                                }
-
-                                VerticalLayout {
-                                    spacing: 6px;
-
-                                    Readout {
-                                        value: "Material: none";
-                                        readout-width: 108px;
-                                    }
-
-                                    Readout {
-                                        value: "Section: none";
-                                        readout-width: 108px;
-                                    }
-
-                                    Text {
-                                        text: "No model is open, so the plate shows no values.";
-                                        width: 120px;
-                                        height: 24px;
-                                        color: Theme.ink-dim;
-                                        font-size: Theme.small-size;
-                                        font-family: Theme.ui-font;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-                        }
-
-                        PerforatedDivider { }
-
-                        // Module B: solver and modes.
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            padding-left: 8px;
-                            padding-top: 10px;
-                            spacing: 8px;
-
-                            Text {
-                                height: 16px;
-                                text: "Solver & modes";
-                                color: Theme.ink;
-                                font-size: Theme.ui-size;
-                                font-family: Theme.ui-font;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
-
-                            HorizontalLayout {
-                                spacing: 14px;
-
-                                PillSwitch {
-                                    label: "Auto step";
-                                    checked: root.auto-step;
-                                    toggled(value) => { root.auto-step = value; }
-                                }
-
-                                PillSwitch {
-                                    label: "Symmetry";
-                                    checked: root.symmetry;
-                                    toggled(value) => { root.symmetry = value; }
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: 6px;
-
-                                RotaryDial {
-                                    label: "Load factor";
-                                    dial-size: 48px;
-                                    arc-color: Theme.accent-mint;
-                                    value: root.load-factor;
-                                    value-text: "\{Math.round(root.load-factor * 100)}%";
-                                    edited(value) => { root.load-factor = value; }
-                                }
-
-                                SlotFader {
-                                    label: "Mode";
-                                    value: root.mode-index;
-                                    edited(value) => { root.mode-index = value; }
-                                }
-
-                                SlotFader {
-                                    label: "Damping";
-                                    value: root.damping;
-                                    edited(value) => { root.damping = value; }
-                                }
-
-                                SlotFader {
-                                    label: "Tolerance";
-                                    value: root.tolerance;
-                                    edited(value) => { root.tolerance = value; }
-                                }
-                            }
-                        }
-
-                        // Results strip. Named here because the panel is part of
-                        // the layout; the curves arrive with the solver.
-                        Rectangle {
-                            width: Theme.envelope-column;
-                            background: Theme.slot-bg;
-                            border-radius: Theme.radius-md;
-
-                            VerticalLayout {
-                                padding: 7px;
-                                spacing: 4px;
-
-                                Text {
-                                    height: 14px;
-                                    text: "Envelopes";
-                                    color: Theme.text-dim;
-                                    font-size: Theme.small-size;
-                                    font-family: Theme.ui-font;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
-
-                                EnvelopeCard { quantity: "Axial N"; status: "none"; }
-                                EnvelopeCard { quantity: "Shear V"; status: "none"; }
-                                EnvelopeCard { quantity: "Bending M"; status: "none"; }
-                                EnvelopeCard { quantity: "Von Mises"; status: "none"; }
-
-                                Rectangle { }
-                            }
-                        }
-                    }
-                }
-
-                // Master console.
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: Theme.console-height;
-                    background: Theme.rack-stone;
-                    border-width: 1px;
-                    border-color: #B4B5B0;
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        spacing: 16px;
-
-                        Text {
-                            text: "Master";
-                            color: Theme.ink;
-                            font-size: Theme.ui-size;
-                            font-family: Theme.ui-font;
-                            font-weight: 800;
-                            vertical-alignment: center;
-                        }
-
-                        Rectangle { width: 1px; height: 46px; background: Theme.punch; }
-
-                        VerticalLayout {
-                            spacing: 6px;
-
-                            Text {
-                                text: "Solver";
-                                color: Theme.ink-dim;
+                                x: 10px;
+                                y: 10px;
+                                height: 14px;
+                                text: "XY pad";
+                                color: Theme.text-dim;
                                 font-size: Theme.small-size;
                                 font-family: Theme.ui-font;
                                 font-weight: 600;
                             }
 
-                            Readout { value: "no run"; readout-width: 82px; }
-                        }
-
-                        RotaryDial {
-                            label: "Blend";
-                            dial-size: 56px;
-                            value: root.blend;
-                            value-text: "\{Math.round(root.blend * 100)}%";
-                            edited(value) => { root.blend = value; }
-                        }
-
-                        RotaryDial {
-                            label: "Stress min";
-                            dial-size: 46px;
-                            value: root.stress-min;
-                            value-text: "\{Math.round(root.stress-min * 100)}%";
-                            edited(value) => {
-                                root.stress-min = Math.min(value, root.stress-max);
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                moved => {
+                                    if (self.pressed) {
+                                        root.pad-x = Math.clamp((self.mouse-x / 1px) / (self.width / 1px), 0.0, 1.0);
+                                        root.pad-y = Math.clamp((self.mouse-y / 1px) / (self.height / 1px), 0.0, 1.0);
+                                    }
+                                }
+                                clicked => {
+                                    root.pad-x = Math.clamp((self.mouse-x / 1px) / (self.width / 1px), 0.0, 1.0);
+                                    root.pad-y = Math.clamp((self.mouse-y / 1px) / (self.height / 1px), 0.0, 1.0);
+                                }
                             }
                         }
+                    }
 
-                        RotaryDial {
-                            label: "Stress max";
-                            dial-size: 46px;
-                            value: root.stress-max;
-                            value-text: "\{Math.round(root.stress-max * 100)}%";
-                            edited(value) => {
-                                root.stress-max = Math.max(value, root.stress-min);
+                    // Faceplate rack.
+                    Rectangle {
+                        width: 100%;
+                        height: Theme.rack-height;
+                        background: Theme.rack-stone;
+                        border-width: 1px;
+                        border-color: #B4B5B0;
+
+                        HorizontalLayout {
+                            padding: 8px;
+
+                            // Load cases.
+                            Rectangle {
+                                width: 30%;
+                                background: Theme.slot-bg;
+                                border-radius: Theme.radius-md;
+
+                                VerticalLayout {
+                                    padding: 7px;
+                                    spacing: 4px;
+
+                                    Text {
+                                        height: 14px;
+                                        text: "Load cases";
+                                        color: Theme.text-dim;
+                                        font-size: Theme.small-size;
+                                        font-family: Theme.ui-font;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+
+                                    LoadSlot {
+                                        number: 1;
+                                        label: "Dead";
+                                        current: root.active-slot == 0;
+                                        clicked => { root.active-slot = 0; }
+                                    }
+
+                                    LoadSlot {
+                                        number: 2;
+                                        label: "Live";
+                                        current: root.active-slot == 1;
+                                        clicked => { root.active-slot = 1; }
+                                    }
+
+                                    LoadSlot {
+                                        number: 3;
+                                        label: "Wind +X";
+                                        current: root.active-slot == 2;
+                                        clicked => { root.active-slot = 2; }
+                                    }
+
+                                    LoadSlot {
+                                        number: 4;
+                                        label: "Seismic";
+                                        current: root.active-slot == 3;
+                                        clicked => { root.active-slot = 3; }
+                                    }
+
+                                    Rectangle { }
+                                }
+                            }
+
+                            // Module A: element and mesh.
+                            VerticalLayout {
+                                width: 30%;
+                                padding-left: 14px;
+                                padding-top: 8px;
+                                spacing: 6px;
+
+                                Text {
+                                    height: 15px;
+                                    text: "Element & mesh";
+                                    color: Theme.ink;
+                                    font-size: Theme.ui-size;
+                                    font-family: Theme.ui-font;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+
+                                    Segmented {
+                                        options: ["Frame", "Shell", "IGA"];
+                                        selected: root.element-mode;
+                                        picked(index) => { root.element-mode = index; }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 14px;
+
+                                    PillSwitch {
+                                        label: "Shear";
+                                        checked: root.shear-deflection;
+                                        toggled(value) => { root.shear-deflection = value; }
+                                    }
+
+                                    PillSwitch {
+                                        label: "Geom. K";
+                                        checked: root.geometric-stiffness;
+                                        toggled(value) => { root.geometric-stiffness = value; }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+
+                                    RotaryDial {
+                                        label: "Mesh";
+                                        dial-size: 44px;
+                                        value: root.mesh-refinement;
+                                        edited(value) => { root.mesh-refinement = value; }
+                                    }
+
+                                    RotaryDial {
+                                        label: "Deflection";
+                                        dial-size: 44px;
+                                        value: root.deflection-scale;
+                                        value-text: "x\{Math.round(root.deflection-scale * 20) / 10}";
+                                        edited(value) => { root.deflection-scale = value; }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+
+                                    Readout {
+                                        value: "Material: none";
+                                        readout-width: 96px;
+                                    }
+
+                                    Readout {
+                                        value: "Section: none";
+                                        readout-width: 96px;
+                                    }
+                                }
+                            }
+
+                            PerforatedDivider { }
+
+                            // Module B: solver and modes.
+                            VerticalLayout {
+                                width: 20%;
+                                padding-left: 8px;
+                                padding-top: 8px;
+                                spacing: 6px;
+
+                                Text {
+                                    height: 15px;
+                                    text: "Solver & modes";
+                                    color: Theme.ink;
+                                    font-size: Theme.ui-size;
+                                    font-family: Theme.ui-font;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+
+                                    PillSwitch {
+                                        label: "Auto step";
+                                        checked: root.auto-step;
+                                        toggled(value) => { root.auto-step = value; }
+                                    }
+
+                                    PillSwitch {
+                                        label: "Symmetry";
+                                        checked: root.symmetry;
+                                        toggled(value) => { root.symmetry = value; }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 4px;
+
+                                    RotaryDial {
+                                        label: "Factor";
+                                        dial-size: 48px;
+                                        arc-color: Theme.accent-mint;
+                                        value: root.load-factor;
+                                        value-text: "\{Math.round(root.load-factor * 100)}%";
+                                        edited(value) => { root.load-factor = value; }
+                                    }
+
+                                    SlotFader {
+                                        label: "Mode";
+                                        value: root.mode-index;
+                                        edited(value) => { root.mode-index = value; }
+                                    }
+
+                                    SlotFader {
+                                        label: "Damping";
+                                        value: root.damping;
+                                        edited(value) => { root.damping = value; }
+                                    }
+
+                                    SlotFader {
+                                        label: "Tol";
+                                        value: root.tolerance;
+                                        edited(value) => { root.tolerance = value; }
+                                    }
+                                }
+                            }
+
+                            // Results strip. Named here because the panel is part
+                            // of the layout; the curves arrive with the solver.
+                            Rectangle {
+                                width: 16%;
+                                background: Theme.slot-bg;
+                                border-radius: Theme.radius-md;
+
+                                VerticalLayout {
+                                    padding: 7px;
+                                    spacing: 4px;
+
+                                    Text {
+                                        height: 14px;
+                                        text: "Envelopes";
+                                        color: Theme.text-dim;
+                                        font-size: Theme.small-size;
+                                        font-family: Theme.ui-font;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+
+                                    EnvelopeCard { quantity: "Axial N"; status: "none"; }
+                                    EnvelopeCard { quantity: "Shear V"; status: "none"; }
+                                    EnvelopeCard { quantity: "Bending M"; status: "none"; }
+                                    EnvelopeCard { quantity: "Von Mises"; status: "none"; }
+
+                                    Rectangle { }
+                                }
                             }
                         }
+                    }
 
-                        Rectangle { horizontal-stretch: 1; }
+                    // Master console.
+                    Rectangle {
+                        width: 100%;
+                        height: Theme.console-height;
+                        background: Theme.rack-stone;
+                        border-width: 1px;
+                        border-color: #B4B5B0;
 
-                        Text {
-                            text: "Model space";
-                            color: Theme.ink-dim;
-                            font-size: Theme.small-size;
-                            font-family: Theme.ui-font;
-                            vertical-alignment: center;
-                        }
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 16px;
 
-                        Segmented {
-                            options: ["Und.", "Def."];
-                            selected: root.blend < 0.5 ? 0 : 1;
-                            picked(index) => { root.blend = index == 0 ? 0.0 : 1.0; }
+                            Text {
+                                text: "Master";
+                                color: Theme.ink;
+                                font-size: Theme.ui-size;
+                                font-family: Theme.ui-font;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle { width: 1px; height: 46px; background: Theme.punch; }
+
+                            VerticalLayout {
+                                spacing: 6px;
+
+                                Text {
+                                    text: "Solver";
+                                    color: Theme.ink-dim;
+                                    font-size: Theme.small-size;
+                                    font-family: Theme.ui-font;
+                                    font-weight: 600;
+                                }
+
+                                Readout { value: "no run"; readout-width: 82px; }
+                            }
+
+                            RotaryDial {
+                                label: "Blend";
+                                dial-size: 56px;
+                                value: root.blend;
+                                value-text: "\{Math.round(root.blend * 100)}%";
+                                edited(value) => { root.blend = value; }
+                            }
+
+                            RotaryDial {
+                                label: "Stress min";
+                                dial-size: 46px;
+                                value: root.stress-min;
+                                value-text: "\{Math.round(root.stress-min * 100)}%";
+                                edited(value) => {
+                                    root.stress-min = Math.min(value, root.stress-max);
+                                }
+                            }
+
+                            RotaryDial {
+                                label: "Stress max";
+                                dial-size: 46px;
+                                value: root.stress-max;
+                                value-text: "\{Math.round(root.stress-max * 100)}%";
+                                edited(value) => {
+                                    root.stress-max = Math.max(value, root.stress-min);
+                                }
+                            }
+
+                            Rectangle { horizontal-stretch: 1; }
+
+                            Text {
+                                text: "View";
+                                color: Theme.ink-dim;
+                                font-size: Theme.small-size;
+                                font-family: Theme.ui-font;
+                                vertical-alignment: center;
+                            }
+
+                            Segmented {
+                                options: ["Und.", "Def."];
+                                selected: root.blend < 0.5 ? 0 : 1;
+                                picked(index) => { root.blend = index == 0 ? 0.0 : 1.0; }
+                            }
                         }
                     }
                 }
             }
         }
 
-        }
-
-        // Status bar: the armed command, the drawing modes, the solve time.
+        // Status bar: the workspace line, in the order the older shell used.
         Rectangle {
             height: Theme.status-height;
             background: Theme.rack-stone;
@@ -761,7 +893,7 @@ export component AppWindow inherits Window {
                 spacing: 14px;
 
                 Text {
-                    text: "Command: \{root.armed}";
+                    text: root.note-text == "" ? "Ready" : "Not ready";
                     color: Theme.ink;
                     font-size: Theme.label-size;
                     font-family: Theme.ui-font;
@@ -771,22 +903,22 @@ export component AppWindow inherits Window {
 
                 Rectangle { width: 1px; height: 14px; background: Theme.punch; }
 
-                PillSwitch {
-                    label: "Snap";
-                    checked: root.snap;
-                    toggled(value) => { root.snap = value; }
+                Text {
+                    text: "Command: \{root.armed}";
+                    color: Theme.ink-dim;
+                    font-size: Theme.label-size;
+                    font-family: Theme.ui-font;
+                    vertical-alignment: center;
                 }
 
-                PillSwitch {
-                    label: "Ortho";
-                    checked: root.ortho;
-                    toggled(value) => { root.ortho = value; }
-                }
+                Rectangle { width: 1px; height: 14px; background: Theme.punch; }
 
-                PillSwitch {
-                    label: "Grid";
-                    checked: root.grid;
-                    toggled(value) => { root.grid = value; }
+                Text {
+                    text: root.units-text;
+                    color: Theme.ink-dim;
+                    font-size: Theme.label-size;
+                    font-family: Theme.ui-font;
+                    vertical-alignment: center;
                 }
 
                 Rectangle { horizontal-stretch: 1; }

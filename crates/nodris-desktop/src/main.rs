@@ -22,6 +22,24 @@ const TITLE: &str = "Nodris";
 /// What the model stepper shows while no model is open.
 const MODEL: &str = "no model";
 
+/// The model tree: section rows are always named; child rows are dimmed while
+/// no model is open, because the list behind them is empty.
+const TREE: [(&str, i32); 7] = [
+    ("Structure", 0),
+    ("Nodes", 1),
+    ("Members", 1),
+    ("Loads", 0),
+    ("Load cases", 1),
+    ("Analysis", 0),
+    ("Design", 0),
+];
+
+/// The heading of the tree dock.
+const TREE_TITLE: &str = "Model content";
+
+/// The units the status bar names while no model is open.
+const UNITS: &str = "kN, m";
+
 /// What the empty viewport says.
 const EMPTY: &str = "No model loaded";
 
@@ -39,6 +57,12 @@ fn main() -> Result<(), slint::PlatformError> {
         // The shell's vocabulary, without a display.
         println!("title: {TITLE}");
         println!("model: {MODEL}");
+        println!("tree-title: {TREE_TITLE}");
+        println!(
+            "tree: {}",
+            TREE.iter().map(|(label, _)| *label).collect::<Vec<_>>().join(", ")
+        );
+        println!("units: {UNITS}");
         println!("tabs: {}", TABS.join(", "));
         println!("rail: {}", RAIL.join(", "));
         println!("body: {EMPTY}");
@@ -49,6 +73,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
     window.set_title_text(TITLE.into());
     window.set_model_name(MODEL.into());
+    window.set_tree_title(TREE_TITLE.into());
+    window.set_units_text(UNITS.into());
+    window.set_tree_labels(strings(&TREE.iter().map(|(label, _)| *label).collect::<Vec<_>>()));
+    window.set_tree_depths(slint::ModelRc::from(
+        TREE.iter().map(|(_, depth)| *depth).collect::<Vec<i32>>().as_slice(),
+    ));
     window.set_empty_text(EMPTY.into());
     window.set_tabs(strings(&TABS));
     window.set_rail(strings(&RAIL));

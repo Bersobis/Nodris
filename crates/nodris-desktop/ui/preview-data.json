@@ -3,6 +3,10 @@
   "model-name": "no model",
   "empty-text": "No model loaded",
   "note-text": "",
+  "units-text": "kN, m",
+  "tree-title": "Model content",
+  "tree-labels": ["Structure", "Nodes", "Members", "Loads", "Load cases", "Analysis", "Design"],
+  "tree-depths": [0, 1, 1, 0, 1, 0, 0],
   "tabs": ["File", "Geometry", "Loads", "Analysis", "Design", "View"],
   "rail": ["Model", "Loads", "Run", "Checks", "View"]
 }
