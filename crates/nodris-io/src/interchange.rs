@@ -107,6 +107,15 @@ impl ImportNote {
 #[derive(Debug)]
 pub enum InterchangeError {
     InvalidJson(serde_json::Error),
+    /// The document's shape disagrees with the published schema.
+    Schema {
+        /// Where in the document.
+        path: String,
+        /// What the schema wanted there.
+        expected: String,
+        /// What the document has.
+        found: String,
+    },
     ExpectedType {
         path: String,
         expected: &'static str,
@@ -136,6 +145,11 @@ impl fmt::Display for InterchangeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidJson(error) => write!(f, "invalid JSON: {error}"),
+            Self::Schema {
+                path,
+                expected,
+                found,
+            } => write!(f, "{path}: expected {expected}, found {found}"),
             Self::ExpectedType { path, expected } => {
                 write!(f, "{path} must be {expected}")
             }
@@ -275,6 +289,24 @@ pub fn read_model_document(text: &str, mode: ImportMode) -> Result<ModelRead, In
     let mut notes = Vec::new();
     check_keys(root, "$", ROOT_KEYS, mode, &mut notes)?;
     let schema_version = read_version(root, mode, &mut notes)?;
+    // A current document is checked against the published schema, so a wrong
+    // type is reported as a path and an expected type rather than as whatever
+    // the reader trips over. A legacy document keeps its own path: it predates
+    // the contract this check enforces.
+    if schema_version == SCHEMA_VERSION {
+        let canonical = crate::json::parse(text).map_err(|error| InterchangeError::Schema {
+            path: format!("line {}, column {}", error.line, error.column),
+            expected: "valid JSON".to_string(),
+            found: error.message,
+        })?;
+        crate::schema::validate_model(&canonical, crate::schema::Mode::Types).map_err(
+            |violation| InterchangeError::Schema {
+                path: violation.path,
+                expected: violation.expected,
+                found: violation.found,
+            },
+        )?;
+    }
     let modeling = match root.get("modeling") {
         Some(value) => Some(crate::modeling_json::read_modeling(
             value,
@@ -673,7 +705,15 @@ mod tests {
         let patched = text.replace("\"x\": 1.0,", "\"x\": \"one\",");
         for mode in [ImportMode::Strict, ImportMode::Permissive] {
             let error = read_model_document(&patched, mode).unwrap_err();
-            assert!(matches!(error, InterchangeError::ExpectedType { .. }));
+            // The schema pass reports the path; a reader-level check would
+            // report the same problem without it.
+            match error {
+                InterchangeError::Schema { path, expected, .. } => {
+                    assert_eq!(path, "$.nodes[0].x");
+                    assert_eq!(expected, "number");
+                }
+                other => panic!("{other:?}"),
+            }
         }
     }
 
@@ -683,7 +723,13 @@ mod tests {
         let patched = text.replace("\"kind\": \"frame\"", "\"kind\": \"beam\"");
         for mode in [ImportMode::Strict, ImportMode::Permissive] {
             let error = read_model_document(&patched, mode).unwrap_err();
-            assert!(matches!(error, InterchangeError::InvalidEnum { .. }));
+            match error {
+                InterchangeError::Schema { path, .. } => {
+                    assert_eq!(path, "$.members[0].kind");
+                }
+                InterchangeError::InvalidEnum { .. } => {}
+                other => panic!("{other:?}"),
+            }
         }
     }
 

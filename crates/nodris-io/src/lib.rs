@@ -14,6 +14,7 @@
 pub mod json;
 mod model_json;
 mod modeling_json;
+pub mod schema;
 
 pub mod interchange;
 
