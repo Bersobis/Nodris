@@ -281,6 +281,11 @@ impl ShellElement {
     /// The bilinear shape functions produce nodal forces only, never nodal
     /// moments.
     fn consistent_load(&self, q: Vec3) -> [Real; SHELL_DOF] {
+        self.to_global(&self.local_consistent_load(q))
+    }
+
+    /// Work-equivalent nodal loads of a uniform local pressure, in local axes.
+    fn local_consistent_load(&self, q: Vec3) -> [Real; SHELL_DOF] {
         let mut weight = [0.0; 4];
         for &xi in &GAUSS {
             for &eta in &GAUSS {
@@ -296,7 +301,7 @@ impl ShellElement {
             local[joint * DOF_PER_NODE + 1] = q.y * weight[joint];
             local[joint * DOF_PER_NODE + 2] = q.z * weight[joint];
         }
-        self.to_global(&local)
+        local
     }
 }
 
@@ -319,7 +324,9 @@ impl Element for ShellElement {
 
     fn end_forces(&self, d: &[Real], q: Vec3) -> Vec<Real> {
         let d_local = self.to_local(d);
-        let load = self.consistent_load(q);
+        // The stiffness acts in local axes, so the load subtracted from it has
+        // to be local too. `consistent_load` is the global form, for assembly.
+        let load = self.local_consistent_load(q);
         let mut forces = [0.0; SHELL_DOF];
         for row in 0..SHELL_DOF {
             let stiffness_row = &self.k_local[row * SHELL_DOF..(row + 1) * SHELL_DOF];
@@ -667,6 +674,43 @@ mod tests {
             .local_stiffness()
             .iter()
             .fold(0.0_f64, |largest, value| largest.max(value.abs()))
+    }
+
+    /// The same rectangle, tilted 30° about the x axis, so local and global
+    /// axes differ.
+    fn tilted_rectangle() -> [Vec3; 4] {
+        let angle: Real = std::f64::consts::PI / 6.0;
+        let flat = rectangle(2.0, 2.0);
+        let mut tilted = flat;
+        for (out, point) in tilted.iter_mut().zip(flat) {
+            out.y = point.y * angle.cos() - point.z * angle.sin();
+            out.z = point.y * angle.sin() + point.z * angle.cos();
+        }
+        tilted
+    }
+
+    #[test]
+    fn a_tilted_shell_balances_a_pressure_it_cannot_move_under() {
+        // With every degree of freedom held, the end forces are minus the
+        // consistent load, both in the element's own axes. Before the split
+        // this subtracted a global load from a local stiffness, so the total
+        // came out rotated by the element's own orientation.
+        let positions = tilted_rectangle();
+        let element = shell(positions);
+        let q = Vec3::new(0.0, 0.0, -1.0);
+        let held = [0.0; SHELL_DOF];
+        let forces = element.end_forces(&held, q);
+
+        // A 2 by 2 square, so the applied resultant is 4·q.
+        let mut total = Vec3::ZERO;
+        for joint in 0..4 {
+            total.x += forces[joint * DOF_PER_NODE];
+            total.y += forces[joint * DOF_PER_NODE + 1];
+            total.z += forces[joint * DOF_PER_NODE + 2];
+        }
+        assert!((total.x - 0.0).abs() < 1.0e-9, "{total:?}");
+        assert!((total.y - 0.0).abs() < 1.0e-9, "{total:?}");
+        assert!((total.z - 4.0).abs() < 1.0e-9, "{total:?}");
     }
 
     #[test]

@@ -100,13 +100,19 @@ impl Element for TrussElement {
     }
 
     fn equivalent_load(&self, q: Vec3) -> Vec<Real> {
-        let axis = self.axes.row(0);
-        let at_each_end = q.x * self.length / 2.0;
+        // Half of the whole load goes to each end, in global axes. A bar cannot
+        // carry transverse load itself, but the load still belongs on the
+        // right-hand side: the rest of the structure carries it.
+        let half = self.axes.transpose().mul_vec(q * (self.length / 2.0));
         let mut load = vec![0.0; BAR_DOF];
         for component in 0..3 {
-            let global = at_each_end * axis[component];
-            load[component] = global;
-            load[component + DOF_PER_NODE] = global;
+            let value = match component {
+                0 => half.x,
+                1 => half.y,
+                _ => half.z,
+            };
+            load[component] = value;
+            load[component + DOF_PER_NODE] = value;
         }
         load
     }
@@ -119,10 +125,11 @@ impl Element for TrussElement {
             let direction = axis[component];
             elongation += direction * (d[component + DOF_PER_NODE] - d[component]);
         }
-        let axial = self.ea_over_l * elongation - q.x * self.length / 2.0;
+        let elastic = self.ea_over_l * elongation;
+        let fixed_end = q.x * self.length / 2.0;
         let mut forces = vec![0.0; BAR_DOF];
-        forces[0] = -axial;
-        forces[DOF_PER_NODE] = axial;
+        forces[0] = -elastic - fixed_end;
+        forces[DOF_PER_NODE] = elastic - fixed_end;
         forces
     }
 
@@ -296,5 +303,47 @@ mod tests {
             TrussElement::new(Vec3::ZERO, Vec3::X, 0.0, &material, &section(), 0, 1,),
             Err(ElementError::InvalidDensity { .. })
         ));
+    }
+    /// A bar along +x from the origin.
+    fn bar() -> TrussElement {
+        TrussElement::new(
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 0.0),
+            0.0,
+            &material(),
+            &section(),
+            0,
+            1,
+        )
+        .expect("a two-metre bar")
+    }
+
+    #[test]
+    fn a_held_bar_balances_a_uniform_axial_load() {
+        // Both ends fixed, so the elastic part is zero and the end forces are
+        // the fixed-end ones: half the load at each end, both opposing it.
+        let element = bar();
+        let forces = element.end_forces(&[0.0; BAR_DOF], Vec3::new(4.0, 0.0, 0.0));
+        assert!((forces[0] + 4.0).abs() < 1.0e-12, "{forces:?}");
+        assert!((forces[DOF_PER_NODE] + 4.0).abs() < 1.0e-12, "{forces:?}");
+        // The pair balances the applied 4 kN/m over 2 m.
+        assert!(
+            (forces[0] + forces[DOF_PER_NODE] + 8.0).abs() < 1.0e-12,
+            "{forces:?}"
+        );
+    }
+
+    #[test]
+    fn a_bar_carries_its_transverse_load_to_the_nodes() {
+        // Gravity on a bar along x: the bar itself has no transverse
+        // stiffness, but the load still belongs on the right-hand side.
+        let element = bar();
+        let load = element.equivalent_load(Vec3::new(0.0, 0.0, -3.0));
+        let vertical: Real = (0..2).map(|node| load[node * DOF_PER_NODE + 2]).sum();
+        assert!((vertical + 6.0).abs() < 1.0e-12, "{load:?}");
+        // Half at each end, and nothing axial.
+        assert!((load[2] + 3.0).abs() < 1.0e-12, "{load:?}");
+        assert!((load[DOF_PER_NODE + 2] + 3.0).abs() < 1.0e-12, "{load:?}");
+        assert!(load[0].abs() < 1.0e-12, "{load:?}");
     }
 }

@@ -286,8 +286,14 @@ impl IgaPatchElement {
         out
     }
 
-    /// Work-equivalent control-point loads of a uniform local pressure.
+    /// Work-equivalent control-point loads of a uniform local pressure, in
+    /// global axes.
     fn consistent_load(&self, q: Vec3) -> Vec<Real> {
+        self.to_global(&self.local_consistent_load(q))
+    }
+
+    /// The same loads in the element's own axes.
+    fn local_consistent_load(&self, q: Vec3) -> Vec<Real> {
         let mut local = vec![0.0; self.dofs.len()];
         let full = quadrature(
             &self.patch,
@@ -304,7 +310,7 @@ impl IgaPatchElement {
                 local[dof + 2] += q.z * value * weight;
             }
         }
-        self.to_global(&local)
+        local
     }
 }
 
@@ -327,7 +333,8 @@ impl Element for IgaPatchElement {
 
     fn end_forces(&self, d: &[Real], q: Vec3) -> Vec<Real> {
         let d_local = self.to_local(d);
-        let load = self.consistent_load(q);
+        // Local stiffness against a local load, like the shell.
+        let load = self.local_consistent_load(q);
         let size = self.dofs.len();
         let mut forces = vec![0.0; size];
         for row in 0..size {
@@ -348,7 +355,9 @@ impl Element for IgaPatchElement {
     }
 
     fn resultants(&self, d: &[Real]) -> Option<ShellForces> {
-        Some(self.forces_at(d, 0.5, 0.5))
+        // The midpoint is of the patch's own domain, which need not be [0, 1].
+        let ((u0, u1), (v0, v1)) = self.patch.domain();
+        Some(self.forces_at(d, 0.5 * (u0 + u1), 0.5 * (v0 + v1)))
     }
 
     fn geometric_stiffness(&self, stress: InitialStress) -> Option<Vec<Real>> {
@@ -1015,5 +1024,46 @@ mod tests {
                 count: 3
             })
         ));
+    }
+    #[test]
+    fn a_rotated_patch_balances_a_pressure_it_cannot_move_under() {
+        // The stiffness is local and so is the load subtracted from it; a
+        // global load here would come out rotated.
+        let element = element(rotated_rectangle(2.0, 2.0, std::f64::consts::FRAC_PI_6));
+        let q = Vec3::new(0.0, 0.0, -1.0);
+        let held = vec![0.0; element.dofs().len()];
+        let forces = element.end_forces(&held, q);
+
+        let mut total = Vec3::ZERO;
+        for point in 0..element.dofs().len() / DOF_PER_NODE {
+            total.x += forces[point * DOF_PER_NODE];
+            total.y += forces[point * DOF_PER_NODE + 1];
+            total.z += forces[point * DOF_PER_NODE + 2];
+        }
+        // A 2 by 2 patch: the applied resultant is 4·q in local axes.
+        assert!((total.x - 0.0).abs() < 1.0e-9, "{total:?}");
+        assert!((total.y - 0.0).abs() < 1.0e-9, "{total:?}");
+        assert!((total.z - 4.0).abs() < 1.0e-9, "{total:?}");
+    }
+
+    #[test]
+    fn the_resultants_are_taken_at_the_middle_of_the_patch_domain() {
+        // Knots of [0, 2] and [0, 3] put the parametric midpoint at (1, 1.5),
+        // not at (0.5, 0.5) where it would sit outside the patch.
+        let knots_u = vec![0.0, 0.0, 2.0, 2.0];
+        let knots_v = vec![0.0, 0.0, 3.0, 3.0];
+        let net = vec![
+            vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0)],
+            vec![Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 2.0, 0.0)],
+        ];
+        let patch = BSplinePatch::from_knots(&net, knots_u, knots_v)
+            .expect("a rectangular patch with scaled knots");
+        assert_eq!(patch.domain(), ((0.0, 2.0), (0.0, 3.0)));
+        let element = element(patch);
+
+        let held = vec![0.0; element.dofs().len()];
+        let reported = element.resultants(&held).expect("a shell quantity");
+        let middle = element.forces_at(&held, 1.0, 1.5);
+        assert_eq!(reported, middle);
     }
 }
