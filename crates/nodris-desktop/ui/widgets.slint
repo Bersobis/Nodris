@@ -40,9 +40,12 @@ export component MenuWord inherits Rectangle {
     word-ta := TouchArea { clicked => { root.clicked(); } }
 }
 
-/// A large ribbon command: a glyph over its name, as in SCIA and AxisVM.
+/// A large ribbon command: an icon over its name, as in SCIA and AxisVM. The
+/// icon comes in two versions: the dark one for the stone plate, and the
+/// light one it switches to when armed on the dark capsule.
 export component RibbonButton inherits Rectangle {
-    in property <string> glyph: "";
+    in property <image> icon;
+    in property <image> icon-on;
     in property <string> label: "";
     in property <bool> armed: false;
     callback clicked;
@@ -58,13 +61,11 @@ export component RibbonButton inherits Rectangle {
         padding-top: 3px;
         spacing: 1px;
 
-        Text {
-            text: root.glyph;
-            color: root.armed ? Theme.text-light : Theme.ink;
-            font-size: 18px;
-            font-family: Theme.ui-font;
+        btn-icon := Image {
+            source: root.armed ? root.icon-on : root.icon;
+            width: 21px;
+            height: 21px;
             horizontal-alignment: center;
-            height: 20px;
         }
 
         Text {
@@ -81,10 +82,11 @@ export component RibbonButton inherits Rectangle {
     btn-ta := TouchArea { clicked => { root.clicked(); } }
 }
 
-/// A small ribbon command: a glyph and its name on one line, for the secondary
-/// commands a ribbon stacks two or three at a time.
+/// A small ribbon command: an icon and its name on one line, for the
+/// secondary commands a ribbon stacks two or three at a time.
 export component RibbonSmall inherits Rectangle {
-    in property <string> glyph: "";
+    in property <image> icon;
+    in property <image> icon-on;
     in property <string> label: "";
     in property <bool> armed: false;
     callback clicked;
@@ -96,15 +98,12 @@ export component RibbonSmall inherits Rectangle {
     border-width: root.armed ? 1px : 0px;
     border-color: Theme.accent;
 
-    Text {
-        x: 4px;
+    Image {
+        x: 3px;
+        y: 2px;
+        source: root.armed ? root.icon-on : root.icon;
         width: 16px;
-        height: 100%;
-        text: root.glyph;
-        color: root.armed ? Theme.accent : Theme.accent-dark;
-        font-size: 11px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        height: 16px;
     }
 
     small-text := Text {

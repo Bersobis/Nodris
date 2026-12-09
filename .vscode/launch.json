@@ -1,0 +1,45 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "lldb" ,
+            "request": "launch",
+            "name": "Nodris desktop (Debug)",
+            "program": "${workspaceFolder}/target/debug/nodris-desktop.exe",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}",
+            "environment": [],
+            "externalConsole": false,
+            "preLaunchTask": "cargo build (debug)"
+        },
+        {
+            "type": "lldb" ,
+            "request": "launch",
+            "name": "Nodris desktop (Release)",
+            "program": "${workspaceFolder}/target/release/nodris-desktop.exe",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}",
+            "environment": [],
+            "externalConsole": false,
+            "preLaunchTask": "cargo build (release)"
+        },
+        {
+            "type": "lldb" ,
+            "request": "launch",
+            "name": "UI preview (live, no Rust build)",
+            "program": "${env:USERPROFILE}/.cargo/bin/slint-viewer.exe",
+            "args": [
+                "--auto-reload",
+                "--component", "AppWindow",
+                "--load-data", "${workspaceFolder}/crates/nodris-desktop/ui/preview-data.json",
+                "${workspaceFolder}/crates/nodris-desktop/ui/app.slint"
+            ],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}",
+            "environment": [],
+            "externalConsole": false
+        }
+    ]
+}

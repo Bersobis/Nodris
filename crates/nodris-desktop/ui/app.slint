@@ -71,6 +71,7 @@ export component AppWindow inherits Window {
     title: root.title-text;
     width: 1300px;
     height: 940px;
+    full-screen: true;
     background: Theme.panel-bg;
 
     VerticalLayout {
@@ -161,26 +162,26 @@ export component AppWindow inherits Window {
                 if root.active-tab == 0 : RibbonGroup {
                     caption: "File";
                     width: 264px;
-                    RibbonButton { glyph: "+"; label: "New"; armed: root.armed == "New"; clicked => { root.armed = "New"; } }
-                    RibbonButton { glyph: "▤"; label: "Open"; armed: root.armed == "Open"; clicked => { root.armed = "Open"; } }
-                    RibbonButton { glyph: "▣"; label: "Save"; armed: root.armed == "Save"; clicked => { root.armed = "Save"; } }
-                    RibbonButton { glyph: "⧉"; label: "Save as"; armed: root.armed == "Save as"; clicked => { root.armed = "Save as"; } }
+                    RibbonButton { icon: @image-url("icons/new.png"); icon-on: @image-url("icons/new_on.png"); label: "New"; armed: root.armed == "New"; clicked => { root.armed = "New"; } }
+                    RibbonButton { icon: @image-url("icons/open.png"); icon-on: @image-url("icons/open_on.png"); label: "Open"; armed: root.armed == "Open"; clicked => { root.armed = "Open"; } }
+                    RibbonButton { icon: @image-url("icons/save.png"); icon-on: @image-url("icons/save_on.png"); label: "Save"; armed: root.armed == "Save"; clicked => { root.armed = "Save"; } }
+                    RibbonButton { icon: @image-url("icons/save-as.png"); icon-on: @image-url("icons/save-as_on.png"); label: "Save as"; armed: root.armed == "Save as"; clicked => { root.armed = "Save as"; } }
                 }
 
                 if root.active-tab == 0 : RibbonGroup {
                     caption: "Project";
                     width: 132px;
-                    RibbonButton { glyph: "▶"; label: "Start"; armed: root.armed == "Start"; clicked => { root.armed = "Start"; } }
-                    RibbonButton { glyph: "⇩"; label: "Import"; armed: root.armed == "Import"; clicked => { root.armed = "Import"; } }
+                    RibbonButton { icon: @image-url("icons/start.png"); icon-on: @image-url("icons/start_on.png"); label: "Start"; armed: root.armed == "Start"; clicked => { root.armed = "Start"; } }
+                    RibbonButton { icon: @image-url("icons/import.png"); icon-on: @image-url("icons/import_on.png"); label: "Import"; armed: root.armed == "Import"; clicked => { root.armed = "Import"; } }
                 }
 
                 if root.active-tab == 1 : RibbonGroup {
                     caption: "Members";
                     width: 264px;
-                    RibbonButton { glyph: "●"; label: "Node"; armed: root.armed == "Node"; clicked => { root.armed = "Node"; } }
-                    RibbonButton { glyph: "│"; label: "Beam"; armed: root.armed == "Beam"; clicked => { root.armed = "Beam"; } }
-                    RibbonButton { glyph: "▭"; label: "Plate"; armed: root.armed == "Plate"; clicked => { root.armed = "Plate"; } }
-                    RibbonButton { glyph: "⟡"; label: "Truss"; armed: root.armed == "Truss"; clicked => { root.armed = "Truss"; } }
+                    RibbonButton { icon: @image-url("icons/node.png"); icon-on: @image-url("icons/node_on.png"); label: "Node"; armed: root.armed == "Node"; clicked => { root.armed = "Node"; } }
+                    RibbonButton { icon: @image-url("icons/beam.png"); icon-on: @image-url("icons/beam_on.png"); label: "Beam"; armed: root.armed == "Beam"; clicked => { root.armed = "Beam"; } }
+                    RibbonButton { icon: @image-url("icons/plate.png"); icon-on: @image-url("icons/plate_on.png"); label: "Plate"; armed: root.armed == "Plate"; clicked => { root.armed = "Plate"; } }
+                    RibbonButton { icon: @image-url("icons/truss.png"); icon-on: @image-url("icons/truss_on.png"); label: "Truss"; armed: root.armed == "Truss"; clicked => { root.armed = "Truss"; } }
                 }
 
                 if root.active-tab == 1 : RibbonGroup {
@@ -188,19 +189,19 @@ export component AppWindow inherits Window {
                     width: 200px;
                     VerticalLayout {
                         spacing: 2px;
-                        RibbonSmall { glyph: "✥"; label: "Move"; armed: root.armed == "Move"; clicked => { root.armed = "Move"; } }
-                        RibbonSmall { glyph: "⤢"; label: "Rotate"; armed: root.armed == "Rotate"; clicked => { root.armed = "Rotate"; } }
-                        RibbonSmall { glyph: "▦"; label: "Grid"; armed: root.armed == "Grid"; clicked => { root.armed = "Grid"; } }
+                        RibbonSmall { icon: @image-url("icons/move.png"); icon-on: @image-url("icons/move_on.png"); label: "Move"; armed: root.armed == "Move"; clicked => { root.armed = "Move"; } }
+                        RibbonSmall { icon: @image-url("icons/rotate.png"); icon-on: @image-url("icons/rotate_on.png"); label: "Rotate"; armed: root.armed == "Rotate"; clicked => { root.armed = "Rotate"; } }
+                        RibbonSmall { icon: @image-url("icons/grid.png"); icon-on: @image-url("icons/grid_on.png"); label: "Grid"; armed: root.armed == "Grid"; clicked => { root.armed = "Grid"; } }
                     }
                 }
 
                 if root.active-tab == 2 : RibbonGroup {
                     caption: "Loads";
                     width: 264px;
-                    RibbonButton { glyph: "↓"; label: "Nodal load"; armed: root.armed == "Nodal load"; clicked => { root.armed = "Nodal load"; } }
-                    RibbonButton { glyph: "≡"; label: "Line load"; armed: root.armed == "Line load"; clicked => { root.armed = "Line load"; } }
-                    RibbonButton { glyph: "▨"; label: "Surface load"; armed: root.armed == "Surface load"; clicked => { root.armed = "Surface load"; } }
-                    RibbonButton { glyph: "▽"; label: "Self weight"; armed: root.armed == "Self weight"; clicked => { root.armed = "Self weight"; } }
+                    RibbonButton { icon: @image-url("icons/nodal-load.png"); icon-on: @image-url("icons/nodal-load_on.png"); label: "Nodal load"; armed: root.armed == "Nodal load"; clicked => { root.armed = "Nodal load"; } }
+                    RibbonButton { icon: @image-url("icons/line-load.png"); icon-on: @image-url("icons/line-load_on.png"); label: "Line load"; armed: root.armed == "Line load"; clicked => { root.armed = "Line load"; } }
+                    RibbonButton { icon: @image-url("icons/surface-load.png"); icon-on: @image-url("icons/surface-load_on.png"); label: "Surface load"; armed: root.armed == "Surface load"; clicked => { root.armed = "Surface load"; } }
+                    RibbonButton { icon: @image-url("icons/self-weight.png"); icon-on: @image-url("icons/self-weight_on.png"); label: "Self weight"; armed: root.armed == "Self weight"; clicked => { root.armed = "Self weight"; } }
                 }
 
                 if root.active-tab == 2 : RibbonGroup {
@@ -208,19 +209,19 @@ export component AppWindow inherits Window {
                     width: 200px;
                     VerticalLayout {
                         spacing: 2px;
-                        RibbonSmall { glyph: "+"; label: "New case"; armed: root.armed == "New case"; clicked => { root.armed = "New case"; } }
-                        RibbonSmall { glyph: "Σ"; label: "Combination"; armed: root.armed == "Combination"; clicked => { root.armed = "Combination"; } }
-                        RibbonSmall { glyph: "▦"; label: "Load table"; armed: root.armed == "Load table"; clicked => { root.armed = "Load table"; } }
+                        RibbonSmall { icon: @image-url("icons/new-case.png"); icon-on: @image-url("icons/new-case_on.png"); label: "New case"; armed: root.armed == "New case"; clicked => { root.armed = "New case"; } }
+                        RibbonSmall { icon: @image-url("icons/combination.png"); icon-on: @image-url("icons/combination_on.png"); label: "Combination"; armed: root.armed == "Combination"; clicked => { root.armed = "Combination"; } }
+                        RibbonSmall { icon: @image-url("icons/load-table.png"); icon-on: @image-url("icons/load-table_on.png"); label: "Load table"; armed: root.armed == "Load table"; clicked => { root.armed = "Load table"; } }
                     }
                 }
 
                 if root.active-tab == 3 : RibbonGroup {
                     caption: "Analysis";
                     width: 264px;
-                    RibbonButton { glyph: "▶"; label: "Run analysis"; armed: root.armed == "Run analysis"; clicked => { root.armed = "Run analysis"; root.run-solve(); } }
-                    RibbonButton { glyph: "≋"; label: "Linear"; armed: root.armed == "Linear"; clicked => { root.armed = "Linear"; } }
-                    RibbonButton { glyph: "∿"; label: "Buckling"; armed: root.armed == "Buckling"; clicked => { root.armed = "Buckling"; } }
-                    RibbonButton { glyph: "Σ"; label: "Combinations"; armed: root.armed == "Combinations"; clicked => { root.armed = "Combinations"; } }
+                    RibbonButton { icon: @image-url("icons/run.png"); icon-on: @image-url("icons/run_on.png"); label: "Run analysis"; armed: root.armed == "Run analysis"; clicked => { root.armed = "Run analysis"; root.run-solve(); } }
+                    RibbonButton { icon: @image-url("icons/linear.png"); icon-on: @image-url("icons/linear_on.png"); label: "Linear"; armed: root.armed == "Linear"; clicked => { root.armed = "Linear"; } }
+                    RibbonButton { icon: @image-url("icons/buckling.png"); icon-on: @image-url("icons/buckling_on.png"); label: "Buckling"; armed: root.armed == "Buckling"; clicked => { root.armed = "Buckling"; } }
+                    RibbonButton { icon: @image-url("icons/combinations.png"); icon-on: @image-url("icons/combinations_on.png"); label: "Combinations"; armed: root.armed == "Combinations"; clicked => { root.armed = "Combinations"; } }
                 }
 
                 if root.active-tab == 3 : RibbonGroup {
@@ -228,19 +229,19 @@ export component AppWindow inherits Window {
                     width: 200px;
                     VerticalLayout {
                         spacing: 2px;
-                        RibbonSmall { glyph: "▤"; label: "Results browser"; armed: root.armed == "Results browser"; clicked => { root.armed = "Results browser"; } }
-                        RibbonSmall { glyph: "▦"; label: "Report"; armed: root.armed == "Report"; clicked => { root.armed = "Report"; } }
-                        RibbonSmall { glyph: "⇩"; label: "Export"; armed: root.armed == "Export"; clicked => { root.armed = "Export"; } }
+                        RibbonSmall { icon: @image-url("icons/results-browser.png"); icon-on: @image-url("icons/results-browser_on.png"); label: "Results browser"; armed: root.armed == "Results browser"; clicked => { root.armed = "Results browser"; } }
+                        RibbonSmall { icon: @image-url("icons/report.png"); icon-on: @image-url("icons/report_on.png"); label: "Report"; armed: root.armed == "Report"; clicked => { root.armed = "Report"; } }
+                        RibbonSmall { icon: @image-url("icons/export.png"); icon-on: @image-url("icons/export_on.png"); label: "Export"; armed: root.armed == "Export"; clicked => { root.armed = "Export"; } }
                     }
                 }
 
                 if root.active-tab == 4 : RibbonGroup {
                     caption: "Design";
                     width: 264px;
-                    RibbonButton { glyph: "▥"; label: "Steel member"; armed: root.armed == "Steel member"; clicked => { root.armed = "Steel member"; } }
-                    RibbonButton { glyph: "▦"; label: "Concrete member"; armed: root.armed == "Concrete member"; clicked => { root.armed = "Concrete member"; } }
-                    RibbonButton { glyph: "◧"; label: "Plate check"; armed: root.armed == "Plate check"; clicked => { root.armed = "Plate check"; } }
-                    RibbonButton { glyph: "✓"; label: "Code check"; armed: root.armed == "Code check"; clicked => { root.armed = "Code check"; } }
+                    RibbonButton { icon: @image-url("icons/steel.png"); icon-on: @image-url("icons/steel_on.png"); label: "Steel member"; armed: root.armed == "Steel member"; clicked => { root.armed = "Steel member"; } }
+                    RibbonButton { icon: @image-url("icons/concrete.png"); icon-on: @image-url("icons/concrete_on.png"); label: "Concrete member"; armed: root.armed == "Concrete member"; clicked => { root.armed = "Concrete member"; } }
+                    RibbonButton { icon: @image-url("icons/plate-check.png"); icon-on: @image-url("icons/plate-check_on.png"); label: "Plate check"; armed: root.armed == "Plate check"; clicked => { root.armed = "Plate check"; } }
+                    RibbonButton { icon: @image-url("icons/code-check.png"); icon-on: @image-url("icons/code-check_on.png"); label: "Code check"; armed: root.armed == "Code check"; clicked => { root.armed = "Code check"; } }
                 }
 
                 if root.active-tab == 4 : RibbonGroup {
@@ -248,19 +249,19 @@ export component AppWindow inherits Window {
                     width: 200px;
                     VerticalLayout {
                         spacing: 2px;
-                        RibbonSmall { glyph: "▤"; label: "Design report"; armed: root.armed == "Design report"; clicked => { root.armed = "Design report"; } }
-                        RibbonSmall { glyph: "Σ"; label: "Ratios"; armed: root.armed == "Ratios"; clicked => { root.armed = "Ratios"; } }
-                        RibbonSmall { glyph: "⇩"; label: "Export"; armed: root.armed == "Export"; clicked => { root.armed = "Export"; } }
+                        RibbonSmall { icon: @image-url("icons/design-report.png"); icon-on: @image-url("icons/design-report_on.png"); label: "Design report"; armed: root.armed == "Design report"; clicked => { root.armed = "Design report"; } }
+                        RibbonSmall { icon: @image-url("icons/ratios.png"); icon-on: @image-url("icons/ratios_on.png"); label: "Ratios"; armed: root.armed == "Ratios"; clicked => { root.armed = "Ratios"; } }
+                        RibbonSmall { icon: @image-url("icons/export.png"); icon-on: @image-url("icons/export_on.png"); label: "Export"; armed: root.armed == "Export"; clicked => { root.armed = "Export"; } }
                     }
                 }
 
                 if root.active-tab == 5 : RibbonGroup {
                     caption: "View";
                     width: 264px;
-                    RibbonButton { glyph: "⤢"; label: "Fit view"; armed: root.armed == "Fit view"; clicked => { root.armed = "Fit view"; } }
-                    RibbonButton { glyph: "◇"; label: "Wireframe"; armed: root.armed == "Wireframe"; clicked => { root.armed = "Wireframe"; } }
-                    RibbonButton { glyph: "◧"; label: "Shaded"; armed: root.armed == "Shaded"; clicked => { root.armed = "Shaded"; } }
-                    RibbonButton { glyph: " ⟲"; label: "Orbit"; armed: root.armed == "Orbit"; clicked => { root.armed = "Orbit"; } }
+                    RibbonButton { icon: @image-url("icons/fit.png"); icon-on: @image-url("icons/fit_on.png"); label: "Fit view"; armed: root.armed == "Fit view"; clicked => { root.armed = "Fit view"; } }
+                    RibbonButton { icon: @image-url("icons/wireframe.png"); icon-on: @image-url("icons/wireframe_on.png"); label: "Wireframe"; armed: root.armed == "Wireframe"; clicked => { root.armed = "Wireframe"; } }
+                    RibbonButton { icon: @image-url("icons/shaded.png"); icon-on: @image-url("icons/shaded_on.png"); label: "Shaded"; armed: root.armed == "Shaded"; clicked => { root.armed = "Shaded"; } }
+                    RibbonButton { icon: @image-url("icons/orbit.png"); icon-on: @image-url("icons/orbit_on.png"); label: "Orbit"; armed: root.armed == "Orbit"; clicked => { root.armed = "Orbit"; } }
                 }
 
                 if root.active-tab == 5 : RibbonGroup {
@@ -268,9 +269,9 @@ export component AppWindow inherits Window {
                     width: 200px;
                     VerticalLayout {
                         spacing: 2px;
-                        RibbonSmall { glyph: "#"; label: "Grid"; armed: root.grid; clicked => { root.grid = !root.grid; } }
-                        RibbonSmall { glyph: "↑"; label: "Supports"; armed: root.show-supports; clicked => { root.show-supports = !root.show-supports; } }
-                        RibbonSmall { glyph: "▭"; label: "Shells"; armed: root.show-shells; clicked => { root.show-shells = !root.show-shells; } }
+                        RibbonSmall { icon: @image-url("icons/grid.png"); icon-on: @image-url("icons/grid_on.png"); label: "Grid"; armed: root.grid; clicked => { root.grid = !root.grid; } }
+                        RibbonSmall { icon: @image-url("icons/supports.png"); icon-on: @image-url("icons/supports_on.png"); label: "Supports"; armed: root.show-supports; clicked => { root.show-supports = !root.show-supports; } }
+                        RibbonSmall { icon: @image-url("icons/shells.png"); icon-on: @image-url("icons/shells_on.png"); label: "Shells"; armed: root.show-shells; clicked => { root.show-shells = !root.show-shells; } }
                     }
                 }
 
