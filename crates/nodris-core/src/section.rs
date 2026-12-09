@@ -70,6 +70,7 @@ pub struct CataloguedSection {
 ///
 /// Areas in cm², second moments and the torsional constant in cm⁴, the warping
 /// constant in 10³ cm⁶; the conversion happens once, here.
+#[allow(clippy::too_many_arguments)]
 const fn i_section(
     name: &'static str,
     family: Family,
@@ -277,10 +278,10 @@ mod tests {
     #[test]
     fn a_hollow_section_gets_its_properties_from_its_dimensions() {
         let section = lookup("CHS 168.3x5").expect("a catalogued section");
-        // A = π/4 (d² − di²) = 2689 mm².
-        assert!((section.area - 2.689e-3).abs() < 1.0e-6, "{section:?}");
-        // I = π/64 (d⁴ − di⁴) = 8.53e6 mm⁴.
-        assert!((section.inertia_y - 8.53e-6).abs() < 1.0e-8, "{section:?}");
+        // di = 158.3, so A = π/4 (168.3² − 158.3²) = π/4 · 3266 = 2565 mm².
+        assert!((section.area - 2.5651e-3).abs() < 1.0e-7, "{section:?}");
+        // I = π/64 (168.3⁴ − 158.3⁴) = π/64 · 1.7435e8 = 8.558e6 mm⁴.
+        assert!((section.inertia_y - 8.558e-6).abs() < 1.0e-8, "{section:?}");
         assert!((section.inertia_z - section.inertia_y).abs() < 1.0e-15);
         // J = 2I for a thin tube.
         assert!((section.torsion_constant - 2.0 * section.inertia_y).abs() < 1.0e-15);
