@@ -155,7 +155,7 @@ fn relative_change(before: &[Real], after: &[Real]) -> Real {
 /// A member reads its axial force, a shell or patch its membrane resultants.
 /// Both are tension positive, which is what the geometric stiffness expects:
 /// tension stiffens and compression softens.
-fn initial_stresses(
+pub(crate) fn initial_stresses(
     set: &ElementSet,
     plan: &LoadPlan,
     displacement: &[Real],

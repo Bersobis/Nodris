@@ -910,6 +910,19 @@ pub fn add_geometric(matrix: &mut StiffnessMatrix, set: &ElementSet, stresses: &
     }
 }
 
+/// The geometric stiffness of an initial-stress state, on its own.
+///
+/// Buckling forms its eigenvalue problem from this matrix, so it is built empty
+/// and filled rather than added onto an elastic one.
+pub fn assemble_geometric(set: &ElementSet, stresses: &[InitialStress]) -> StiffnessMatrix {
+    let mut matrix = StiffnessMatrix {
+        matrix: BandedMatrix::new(set.equations().equation_count(), bandwidth_of(set)),
+        bandwidth: bandwidth_of(set),
+    };
+    add_geometric(&mut matrix, set, stresses);
+    matrix
+}
+
 /// Why the reduced system could not be solved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SolveFailure {

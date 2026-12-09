@@ -20,6 +20,7 @@
 //! subtracts each exactly once.
 
 mod assemble;
+mod buckling;
 mod envelope;
 mod loads;
 mod modal;
@@ -27,8 +28,12 @@ mod p_delta;
 mod report;
 
 pub use assemble::{
-    add_geometric, assemble_stiffness, bandwidth_of, internal_forces, reactions, solve, BuildError,
-    ElementInstance, ElementSet, EquationMap, SolveFailure, StiffnessMatrix, TieKind, TieRows,
+    add_geometric, assemble_geometric, assemble_stiffness, bandwidth_of, internal_forces,
+    reactions, solve, BuildError, ElementInstance, ElementSet, EquationMap, SolveFailure,
+    StiffnessMatrix, TieKind, TieRows,
+};
+pub use buckling::{
+    analyze_buckling, BucklingError, BucklingMode, BucklingOptions, BucklingReport,
 };
 pub use envelope::{governing, EnvelopePolicy, ResultComponent};
 pub use loads::{LoadError, LoadPlan};
