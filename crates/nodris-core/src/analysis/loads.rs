@@ -18,8 +18,8 @@
 use crate::analysis::ElementSet;
 use crate::math::{Real, Vec3};
 use crate::model::{
-    AreaId, CombinationId, Load, LoadCaseId, MemberId, Model, NodeId, ObjectKind, ObjectRef,
-    PatchId,
+    AreaId, CombinationId, Load, LoadCaseId, Material, MemberId, Model, NodeId, ObjectKind,
+    ObjectRef, PatchId, Section,
 };
 
 /// Why a combination could not be expanded into a load plan.
@@ -57,8 +57,6 @@ pub enum LoadError {
         /// The object that carries the load.
         owner: ObjectRef,
     },
-    /// A factored case asks for self-weight, which is not yet computed.
-    SelfWeightNotAssembled,
 }
 
 impl std::fmt::Display for LoadError {
@@ -88,10 +86,6 @@ impl std::fmt::Display for LoadError {
                 "a load names {} {}, which produced no element",
                 owner.kind.as_str(),
                 owner.id.unwrap_or(0)
-            ),
-            Self::SelfWeightNotAssembled => write!(
-                f,
-                "a factored case asks for self-weight, which is not yet computed"
             ),
         }
     }
@@ -141,6 +135,7 @@ impl LoadPlan {
                 .ok_or(LoadError::UnknownCase { case })?;
             if model.load_cases()[case_position].self_weight {
                 plan.self_weight.push(case);
+                plan.add_self_weight(model, factor);
             }
             for load in model.loads().iter().filter(|load| load.case() == case) {
                 plan.add(load, factor);
@@ -171,38 +166,88 @@ impl LoadPlan {
                 }
             }
             Load::Member { load, .. } => {
-                let force = scaled(load.force, factor);
-                let moment = scaled(load.moment, factor);
-                match self
-                    .members
-                    .iter_mut()
-                    .find(|entry| entry.member == load.member)
-                {
-                    Some(entry) => {
-                        entry.force = sum(entry.force, force);
-                        entry.moment = sum(entry.moment, moment);
-                    }
-                    None => self.members.push(MemberEntry {
-                        member: load.member,
-                        force,
-                        moment,
-                    }),
-                }
+                self.add_member(
+                    load.member,
+                    scaled(load.force, factor),
+                    scaled(load.moment, factor),
+                );
             }
-            Load::Area { load, .. } => {
-                let pressure = load.pressure * factor;
-                match self.areas.iter_mut().find(|entry| entry.0 == load.area) {
-                    Some(entry) => entry.1 += pressure,
-                    None => self.areas.push((load.area, pressure)),
-                }
+            Load::Area { load, .. } => self.add_area(load.area, load.pressure * factor),
+            Load::Patch { load, .. } => self.add_patch(load.patch, load.pressure * factor),
+        }
+    }
+
+    fn add_member(&mut self, member: MemberId, force: [Real; 3], moment: [Real; 3]) {
+        match self.members.iter_mut().find(|entry| entry.member == member) {
+            Some(entry) => {
+                entry.force = sum(entry.force, force);
+                entry.moment = sum(entry.moment, moment);
             }
-            Load::Patch { load, .. } => {
-                let pressure = load.pressure * factor;
-                match self.patches.iter_mut().find(|entry| entry.0 == load.patch) {
-                    Some(entry) => entry.1 += pressure,
-                    None => self.patches.push((load.patch, pressure)),
-                }
-            }
+            None => self.members.push(MemberEntry {
+                member,
+                force,
+                moment,
+            }),
+        }
+    }
+
+    fn add_area(&mut self, area: AreaId, pressure: Real) {
+        match self.areas.iter_mut().find(|entry| entry.0 == area) {
+            Some(entry) => entry.1 += pressure,
+            None => self.areas.push((area, pressure)),
+        }
+    }
+
+    fn add_patch(&mut self, patch: PatchId, pressure: Real) {
+        match self.patches.iter_mut().find(|entry| entry.0 == patch) {
+            Some(entry) => entry.1 += pressure,
+            None => self.patches.push((patch, pressure)),
+        }
+    }
+
+    /// Adds the weight of every member, area and patch, scaled by the case.
+    ///
+    /// Weight is a downward global load derived from density, section area or
+    /// thickness, and gravity. It is only ever added because a factored case
+    /// asked for it: a solver that quietly included weight would make every
+    /// result depend on a constant nobody wrote down.
+    fn add_self_weight(&mut self, model: &Model, factor: Real) {
+        let index = model.index();
+        for member in model.members() {
+            let Some(section) = index
+                .section(member.section)
+                .and_then(|position| model.sections().get(position))
+            else {
+                continue;
+            };
+            let Some(material) = index
+                .material(section.material)
+                .and_then(|position| model.materials().get(position))
+            else {
+                continue;
+            };
+            let line = member_weight(material, section) * factor;
+            self.add_member(member.id, [0.0, 0.0, -line], [0.0; 3]);
+        }
+        for area in model.areas() {
+            let Some(material) = index
+                .material(area.material)
+                .and_then(|position| model.materials().get(position))
+            else {
+                continue;
+            };
+            let pressure = surface_weight(material, area.thickness) * factor;
+            self.add_area(area.id, -pressure);
+        }
+        for patch in model.patches() {
+            let Some(material) = index
+                .material(patch.material)
+                .and_then(|position| model.materials().get(position))
+            else {
+                continue;
+            };
+            let pressure = surface_weight(material, patch.thickness) * factor;
+            self.add_patch(patch.id, -pressure);
         }
     }
 
@@ -235,10 +280,6 @@ impl LoadPlan {
     /// A load on a tied degree of freedom follows the tie, so nothing is lost
     /// when the tie gives that degree of freedom no equation.
     pub fn right_hand_side(&self, model: &Model, set: &ElementSet) -> Result<Vec<Real>, LoadError> {
-        if !self.self_weight.is_empty() {
-            return Err(LoadError::SelfWeightNotAssembled);
-        }
-
         let index = model.index();
         let mut right_hand_side = vec![0.0; set.dof_count()];
         for entry in &self.applied {
@@ -370,6 +411,22 @@ impl LoadPlan {
             _ => Ok(None),
         }
     }
+}
+
+/// Gravity, m/s².
+const GRAVITY: Real = 9.81;
+
+/// Downward line load of a member, kN/m.
+pub fn member_weight(material: &Material, section: &Section) -> Real {
+    material.density * section.area * GRAVITY / 1000.0
+}
+
+/// Downward surface load of an area or a patch, kN/m².
+///
+/// An area and a patch differ only in where they keep their thickness, so one
+/// function serves both.
+pub fn surface_weight(material: &Material, thickness: Real) -> Real {
+    material.density * thickness * GRAVITY / 1000.0
 }
 
 fn scaled(values: [Real; 3], factor: Real) -> [Real; 3] {
@@ -729,24 +786,78 @@ mod tests {
         assert!((total - 8.0).abs() < 1.0e-9, "{total}");
     }
 
-    #[test]
-    fn self_weight_is_refused_rather_than_dropped() {
-        let mut model = two_case_model();
+    /// A column standing on a fixed base.
+    fn column_model(self_weight: bool) -> Model {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, z) in [(1, 0.0), (2, 3.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), 0.0, 0.0, z))
+                .unwrap();
+        }
         model
-            .add_load_case(LoadCase::new(LoadCaseId::new(8), "SW").with_self_weight())
-            .unwrap();
-        model
-            .add_combination(Combination::new(
-                CombinationId::new(9),
-                "SW",
-                vec![(LoadCaseId::new(8), 1.0)],
+            .add_member(Member::new(
+                crate::model::MemberId::new(3),
+                NodeId::new(1),
+                NodeId::new(2),
+                SectionId::new(2),
+                0.0,
+                crate::model::ElementKind::Frame,
             ))
             .unwrap();
-        let plan = LoadPlan::build(&model, CombinationId::new(9)).expect("a valid combination");
-        let set = ElementSet::build(&model).expect("two nodes is valid");
-        assert_eq!(
-            plan.right_hand_side(&model, &set).err(),
-            Some(LoadError::SelfWeightNotAssembled)
-        );
+        let case = if self_weight {
+            LoadCase::new(LoadCaseId::new(4), "SW").with_self_weight()
+        } else {
+            LoadCase::new(LoadCaseId::new(4), "SW")
+        };
+        model.add_load_case(case).unwrap();
+        model
+            .add_combination(Combination::new(
+                CombinationId::new(5),
+                "ULS",
+                vec![(LoadCaseId::new(4), 1.0)],
+            ))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(6),
+                "FIXED",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        model
+            .add_support(Support::new(NodeId::new(1), SupportDefinitionId::new(6)))
+            .unwrap();
+        model.apply_supports().unwrap();
+        model
+    }
+
+    #[test]
+    fn a_columns_base_reaction_equals_its_weight() {
+        let model = column_model(true);
+        let mut set = ElementSet::build(&model).expect("a valid column");
+        set.apply_supports(&model);
+        let plan = LoadPlan::build(&model, CombinationId::new(5)).expect("a valid combination");
+        let right_hand_side = plan
+            .right_hand_side(&model, &set)
+            .expect("self-weight is a distributed load");
+        let displacement = crate::analysis::solve(
+            &set,
+            crate::analysis::assemble_stiffness(&set),
+            &right_hand_side,
+        )
+        .expect("the column solves");
+        let reaction = crate::analysis::reactions(&set, &displacement, &right_hand_side);
+
+        let weight = 7850.0 * 5.38e-3 * 9.81 / 1000.0 * 3.0;
+        assert!((reaction[2] - weight).abs() < 1.0e-9, "{reaction:?}");
+    }
+
+    #[test]
+    fn self_weight_is_only_there_when_the_case_asks_for_it() {
+        let model = column_model(false);
+        let plan = LoadPlan::build(&model, CombinationId::new(5)).expect("a valid combination");
+        assert!(plan.is_empty());
     }
 }
