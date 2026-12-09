@@ -270,3 +270,58 @@ fn design_check_reports_a_factor_as_indicative_only() {
     assert!(text.contains("not a code check"), "{text}");
     assert!(text.contains("not checked"), "{text}");
 }
+
+/// A legacy document: no version field, and one field this build does not know.
+const LEGACY: &str = r#"{
+  "nodes": [{"id": 1, "x": 0, "y": 0, "z": 0}, {"id": 2, "x": 4, "y": 0, "z": 0}],
+  "materials": [{"id": 1, "name": "S355", "density": 7850, "elasticModulus": 210000000, "poissonRatio": 0.3}],
+  "sections": [{"id": 2, "name": "IPE 300", "material": 1, "area": 0.00538, "inertiaY": 0.00008356,
+                "inertiaZ": 0.00000604, "torsionConstant": 0.000000201, "warpingConstant": 0.0000000879}],
+  "members": [{"id": 3, "start": 1, "end": 2, "section": 2, "rotation": 0, "kind": "frame"}],
+  "reviewer": "A. Engineer"
+}"#;
+
+#[test]
+fn migrate_writes_a_new_v1_document() {
+    let input = temporary("legacy.json");
+    std::fs::write(&input, LEGACY).expect("a writable fixture");
+    let out = temporary("migrated.json");
+
+    let output = nodris()
+        .arg("migrate")
+        .arg(&input)
+        .args(["--out", out.to_str().expect("a utf-8 path")])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let text = std::fs::read_to_string(&out).expect("the new document");
+    assert!(text.contains("\"schemaVersion\": 1"), "{text}");
+    // The field this build does not know survives the rewrite.
+    assert!(text.contains("A. Engineer"), "{text}");
+    // And the input is untouched.
+    assert_eq!(std::fs::read_to_string(&input).expect("the input"), LEGACY);
+}
+
+#[test]
+fn migrate_refuses_to_write_over_its_input() {
+    let input = temporary("legacy-in-place.json");
+    std::fs::write(&input, LEGACY).expect("a writable fixture");
+
+    let output = nodris()
+        .arg("migrate")
+        .arg(&input)
+        .args(["--out", input.to_str().expect("a utf-8 path")])
+        .output()
+        .expect("the binary runs");
+
+    assert_eq!(output.status.code(), Some(2));
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("refusing to write over the input"), "{text}");
+    assert_eq!(std::fs::read_to_string(&input).expect("the input"), LEGACY);
+}

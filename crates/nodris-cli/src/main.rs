@@ -11,7 +11,7 @@ use nodris_core::analysis::{analyze_buckling, BucklingOptions};
 use nodris_core::design::{buckling_factor, DesignBasis, DesignReport};
 use nodris_core::model::{CombinationId, ObjectRef, Severity};
 use nodris_core::modeling::{is_blocking, validate_issues};
-use nodris_io::{read_model_document, write_model_document, ImportMode};
+use nodris_io::{migrate_model_text, read_model_document, write_model_document, ImportMode};
 
 /// Exit code for a document that cannot be expanded.
 const BLOCKING: u8 = 1;
@@ -23,6 +23,7 @@ fn main() -> ExitCode {
     match arguments.next().as_deref() {
         Some("modeling") => ExitCode::from(modeling(arguments.collect())),
         Some("design-check") => ExitCode::from(design_check(arguments.collect())),
+        Some("migrate") => ExitCode::from(migrate(arguments.collect())),
         Some("--help" | "-h") | None => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -43,7 +44,84 @@ const USAGE: &str = "nodris modeling <file> [--check] [--out FILE] [--json]
     --json        print the issues as JSON
 
   design-check
-    reports the buckling factor as an indicative value, never as a code check";
+    reports the buckling factor as an indicative value, never as a code check
+
+  migrate <file> --out FILE
+    rewrites a legacy document as v1; never writes over its input";
+
+/// `migrate <file> --out FILE`.
+///
+/// Migration is a data-loss boundary, so the command refuses to write over the
+/// file it read: a mistake there is unrecoverable, and a new file costs nothing.
+fn migrate(arguments: Vec<String>) -> u8 {
+    let mut file: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut remaining = arguments.into_iter();
+    while let Some(argument) = remaining.next() {
+        match argument.as_str() {
+            "--out" => match remaining.next() {
+                Some(path) => out = Some(path),
+                None => {
+                    eprintln!("--out needs a file name");
+                    return FAILED;
+                }
+            },
+            other if other.starts_with("--") => {
+                eprintln!("unknown option `{other}`");
+                return FAILED;
+            }
+            other => file = Some(other.to_string()),
+        }
+    }
+
+    let (Some(file), Some(out)) = (file, out) else {
+        eprintln!("migrate needs a document and --out\n\n{USAGE}");
+        return FAILED;
+    };
+    if same_file(&file, &out) {
+        eprintln!("refusing to write over the input; choose another --out");
+        return FAILED;
+    }
+
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("{file}: {error}");
+            return FAILED;
+        }
+    };
+    let migration = match migrate_model_text(&text) {
+        Ok(migration) => migration,
+        Err(error) => {
+            eprintln!("{file}: {error}");
+            return FAILED;
+        }
+    };
+    if let Err(error) = std::fs::write(&out, &migration.text) {
+        eprintln!("{out}: {error}");
+        return FAILED;
+    }
+    println!(
+        "{}: v{} to v{}, {} note(s)",
+        out,
+        migration.from_version,
+        migration.to_version,
+        migration.notes.len()
+    );
+    0
+}
+
+/// True when two paths name the same file.
+///
+/// Canonicalising resolves `./a.json` against `a.json`; a path that does not
+/// exist yet is compared as written, which is the best that can be done before
+/// the write creates it.
+fn same_file(left: &str, right: &str) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
 
 /// `design-check <file> --combination ID`.
 ///
