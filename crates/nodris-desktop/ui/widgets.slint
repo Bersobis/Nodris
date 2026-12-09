@@ -1,0 +1,183 @@
+// Shared chrome components.
+//
+// Each tab and each rail entry is built from these, so adding a tab is a list
+// entry rather than a block of dimensions. The components own appearance; they
+// raise `clicked` and nothing else, because what a click means belongs to the
+// shell.
+
+import { Theme } from "theme.slint";
+
+/// A vertical hairline, for separating groups of controls.
+export component Rule inherits Rectangle {
+    width: 1px;
+    background: Theme.hairline;
+}
+
+/// One menu word: File, Edit, View…
+export component MenuTitle inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> open: false;
+    callback clicked;
+
+    width: label-text.preferred-width + 18px;
+    height: 100%;
+    background: open ? Theme.chrome-hi : transparent;
+
+    label-text := Text {
+        text: root.label;
+        color: root.open ? Theme.accent-ink : Theme.text;
+        font-size: Theme.ui-size;
+        font-family: Theme.ui-font;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// One ribbon tab, above the panel row.
+export component RibbonTab inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> on: false;
+    callback clicked;
+
+    height: 100%;
+    width: label-text.preferred-width + 24px;
+    background: on ? Theme.ribbon-panel : transparent;
+
+    label-text := Text {
+        text: root.label;
+        color: root.on ? Theme.accent-ink : Theme.text-dim;
+        font-size: Theme.ui-size;
+        font-family: Theme.ui-font;
+        font-weight: root.on ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+        overflow: elide;
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// One command inside a ribbon panel: a glyph over its name.
+export component RibbonButton inherits Rectangle {
+    in property <string> label: "";
+    in property <string> glyph: "";
+    callback clicked;
+
+    width: 58px;
+    height: 100%;
+    background: rb-ta.has-hover ? Theme.ribbon-tile : transparent;
+    border-radius: Theme.radius-sm;
+
+    VerticalLayout {
+        padding-top: 6px;
+        spacing: 2px;
+
+        Text {
+            text: root.glyph;
+            color: Theme.text-dim;
+            font-size: 15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            height: 20px;
+        }
+
+        Text {
+            text: root.label;
+            color: Theme.text-faint;
+            font-size: 9px;
+            font-family: Theme.ui-font;
+            horizontal-alignment: center;
+            vertical-alignment: top;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+
+    rb-ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// A captioned group of commands: the ribbon's unit of organisation.
+export component RibbonPanel inherits Rectangle {
+    in property <string> caption: "";
+
+    height: 100%;
+    width: 120px;
+    background: Theme.ribbon-panel;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: Theme.hairline;
+
+    HorizontalLayout {
+        padding: 5px;
+        spacing: 2px;
+        alignment: start;
+        @children
+    }
+
+    Text {
+        x: 7px;
+        y: parent.height - 15px;
+        width: parent.width - 14px;
+        height: 14px;
+        text: root.caption;
+        color: Theme.text-faint;
+        font-size: 8px;
+        font-family: Theme.ui-font;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+/// One entry in the left rail: a glyph over its own name.
+export component SideBarButton inherits Rectangle {
+    in property <string> label: "";
+    in property <string> glyph: "";
+    in property <bool> active: false;
+    callback clicked;
+
+    height: 38px;
+    background: sb-ta.has-hover || root.active ? Theme.ribbon-tile : transparent;
+
+    Text {
+        x: (parent.width - 16px) / 2;
+        y: 5px;
+        width: 16px;
+        height: 16px;
+        text: root.glyph;
+        color: root.active ? Theme.accent : Theme.text-dim;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    Text {
+        x: 1px;
+        y: 23px;
+        width: parent.width - 2px;
+        height: 12px;
+        text: root.label;
+        color: root.active ? Theme.accent-ink : Theme.text-faint;
+        font-size: 8px;
+        font-family: Theme.ui-font;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    sb-ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}

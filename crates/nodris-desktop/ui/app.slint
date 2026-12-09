@@ -1,59 +1,173 @@
-// The application shell.
+// The application shell: menu bar, ribbon, left rail and body.
 //
-// This file owns layout and nothing else. The words on screen — the menu
-// names, the title, the panel labels — are passed in from Rust, so the UI
-// vocabulary has one home and the window speaks the same terms as the model.
-// An event handler here may raise an action; it must not decide what the
-// action means.
+// The vocabulary — menu words, tab names, rail entries — is passed in from
+// Rust, so the words live in one place and the window speaks the same terms as
+// the model. This file owns layout and appearance; a click sets which tab or
+// rail entry is current and nothing more.
+
+import { Theme } from "theme.slint";
+import { MenuTitle, RibbonTab, RibbonButton, RibbonPanel, SideBarButton, Rule } from "widgets.slint";
 
 export component AppWindow inherits Window {
-    // Vocabulary, supplied by the shell in `main.rs`.
     in property <[string]> menu;
+    in property <[string]> tabs;
+    in property <[string]> rail;
     in property <string> title-text;
     in property <string> empty-text;
+    // Which tab and which rail entry are current. UI state, not model state.
+    in-out property <int> active-tab: 0;
+    in-out property <int> active-rail: 0;
 
     title: root.title-text;
     width: 1200px;
     height: 800px;
-    background: #ffffff;
+    background: Theme.chrome;
 
     VerticalLayout {
-        // Menu bar.
+        // ── Menu bar ────────────────────────────────────────────────────────
         Rectangle {
-            height: 30px;
-            background: #f4f5f7;
+            height: Theme.strip-height;
+            background: Theme.chrome;
 
             HorizontalLayout {
-                padding-left: 12px;
-                spacing: 18px;
+                padding-left: 8px;
+                spacing: 2px;
                 alignment: start;
 
-                for item in root.menu : Text {
-                    text: item;
-                    color: #1c1e21;
-                    font-size: 13px;
+                for word in root.menu : MenuTitle {
+                    label: word;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.hairline; }
+
+        // ── Ribbon ──────────────────────────────────────────────────────────
+        Rectangle {
+            height: Theme.ribbon-tab-height + Theme.ribbon-panel-height;
+            background: Theme.ribbon-bg;
+
+            VerticalLayout {
+                // Tab row.
+                Rectangle {
+                    height: Theme.ribbon-tab-height;
+                    background: Theme.ribbon-bg;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 2px;
+                        alignment: start;
+
+                        for name[idx] in root.tabs : RibbonTab {
+                            label: name;
+                            on: root.active-tab == idx;
+                            clicked => { root.active-tab = idx; }
+                        }
+                    }
+                }
+
+                // Panel row. The content of each tab arrives with its tools;
+                // the first tab shows the commands the shell already knows.
+                Rectangle {
+                    height: Theme.ribbon-panel-height;
+                    background: Theme.ribbon-bg;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 6px;
+                        alignment: start;
+
+                        RibbonPanel {
+                            caption: "File";
+                            RibbonButton { glyph: "＋"; label: "New"; }
+                            RibbonButton { glyph: "▤"; label: "Open"; }
+                            RibbonButton { glyph: "▣"; label: "Save"; }
+                        }
+
+                        RibbonPanel {
+                            caption: "Geometry";
+                            RibbonButton { glyph: "│"; label: "Member"; }
+                            RibbonButton { glyph: "●"; label: "Node"; }
+                            RibbonButton { glyph: "▭"; label: "Area"; }
+                        }
+
+                        RibbonPanel {
+                            caption: "Analysis";
+                            RibbonButton { glyph: "▶"; label: "Run"; }
+                            RibbonButton { glyph: "Σ"; label: "Results"; }
+                        }
+
+                        Rectangle { }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.hairline; }
+
+        // ── Body ────────────────────────────────────────────────────────────
+        HorizontalLayout {
+            // Left rail: commands, one click each.
+            Rectangle {
+                width: Theme.rail-width;
+                background: Theme.panel;
+
+                VerticalLayout {
+                    padding-top: 4px;
+                    spacing: 2px;
+
+                    for entry[idx] in root.rail : SideBarButton {
+                        glyph: entry;
+                        label: entry;
+                        active: root.active-rail == idx;
+                        clicked => { root.active-rail = idx; }
+                    }
+
+                    Rectangle { }
+                }
+            }
+
+            Rectangle { width: 1px; background: Theme.hairline; }
+
+            // Viewport. It says what it is waiting for until a model is open.
+            Rectangle {
+                background: Theme.canvas;
+                border-width: 1px;
+                border-color: Theme.canvas-edge;
+
+                Text {
+                    text: root.empty-text;
+                    color: Theme.text-disabled;
+                    font-size: 15px;
+                    font-family: Theme.ui-font;
+                    horizontal-alignment: center;
                     vertical-alignment: center;
                 }
             }
         }
 
-        // A hairline under the menu bar.
-        Rectangle {
-            height: 1px;
-            background: #d8dade;
-        }
+        Rectangle { height: 1px; background: Theme.hairline; }
 
-        // Body. The panels arrive in later steps; for now the viewport is the
-        // whole body and says what it is waiting for.
+        // ── Status bar ──────────────────────────────────────────────────────
         Rectangle {
-            background: #fbfbfc;
+            height: Theme.status-height;
+            background: Theme.chrome;
 
-            Text {
-                text: root.empty-text;
-                color: #6b7075;
-                font-size: 15px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                padding-left: 8px;
+                spacing: 12px;
+                alignment: start;
+
+                Text {
+                    text: "Ready";
+                    color: Theme.text-dim;
+                    font-size: Theme.small-size;
+                    font-family: Theme.ui-font;
+                    vertical-alignment: center;
+                }
             }
         }
     }

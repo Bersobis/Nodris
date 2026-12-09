@@ -1,0 +1,59 @@
+// Design tokens.
+//
+// One place for every colour and every metric, so a panel never invents a
+// number. The palette follows the drafting convention the reference project
+// uses: graphite chrome around a white sheet, one accent for the active tool,
+// hairlines everywhere else. Colour carries meaning — accent for "this is
+// current", ok/warn/bad for analysis state — and nothing decorative.
+
+export global Theme {
+    // Chrome.
+    out property <color> chrome: #dfe3e7;
+    out property <color> chrome-hi: #f0f2f4;
+    out property <color> panel: #f7f8f9;
+    out property <color> panel-sunk: #e5e8eb;
+
+    // Ribbon.
+    out property <color> ribbon-bg: #e5e8eb;
+    out property <color> ribbon-panel: #eef0f2;
+    out property <color> ribbon-tile: #f7f8f9;
+
+    // Hairlines.
+    out property <color> hairline: #c0c6cc;
+    out property <color> hairline-strong: #8e98a2;
+
+    // Identity: one accent, in a fill and an ink.
+    out property <color> accent: #0b5ed7;
+    out property <color> accent-ink: #084298;
+
+    // Type.
+    out property <color> text: #1f2328;
+    out property <color> text-dim: #4d5761;
+    out property <color> text-faint: #5b666f;
+    out property <color> text-disabled: #929ba4;
+
+    // State.
+    out property <color> ok: #1c7a4e;
+    out property <color> warn: #8a6109;
+    out property <color> bad: #a83c30;
+
+    // The sheet.
+    out property <color> canvas: #ffffff;
+    out property <color> canvas-edge: #b7bec6;
+
+    // Metrics. A dense drafting UI: the chrome above the model space has a
+    // fixed height, so the viewport never jumps when a panel changes.
+    out property <length> strip-height: 30px;
+    out property <length> ribbon-tab-height: 27px;
+    out property <length> ribbon-panel-height: 84px;
+    out property <length> status-height: 21px;
+    out property <length> rail-width: 46px;
+    out property <length> left-width: 206px;
+    out property <length> right-width: 254px;
+    out property <length> radius-sm: 2px;
+
+    // Typography.
+    out property <string> ui-font: "Segoe UI";
+    out property <length> ui-size: 11px;
+    out property <length> small-size: 10px;
+}
