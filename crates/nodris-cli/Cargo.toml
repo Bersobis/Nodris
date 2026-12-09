@@ -1,0 +1,17 @@
+[package]
+name = "nodris-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command line entry point for Nodris"
+
+[[bin]]
+name = "nodris"
+path = "src/main.rs"
+
+[dependencies]
+nodris-core = { path = "../nodris-core" }
+nodris-io = { path = "../nodris-io" }
+
+[dev-dependencies]
+serde_json = "1"
