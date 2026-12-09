@@ -46,7 +46,7 @@ fn the_window_says_what_it_is_waiting_for() {
 }
 
 #[test]
-fn the_ribbon_names_its_tabs_and_the_rail_its_commands() {
+fn the_ribbon_names_its_tabs() {
     let text = headless();
 
     let tabs_line = text
@@ -57,12 +57,6 @@ fn the_ribbon_names_its_tabs_and_the_rail_its_commands() {
         tabs_line,
         "tabs: File, Geometry, Loads, Analysis, Design, View"
     );
-
-    let rail_line = text
-        .lines()
-        .find(|line| line.starts_with("rail: "))
-        .expect("a rail line");
-    assert_eq!(rail_line, "rail: Model, Loads, Run, Checks, View");
 }
 
 #[test]
@@ -87,14 +81,13 @@ fn the_shell_keeps_its_vocabulary_in_one_place() {
         "tree: ",
         "units: ",
         "tabs: ",
-        "rail: ",
         "body: ",
         "note: ",
     ]
     .iter()
     .filter(|prefix| text.lines().any(|line| line.starts_with(**prefix)))
     .count();
-    assert_eq!(counts, 9, "{text}");
+    assert_eq!(counts, 8, "{text}");
 }
 
 #[test]

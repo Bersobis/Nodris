@@ -1,25 +1,24 @@
 //! The desktop shell.
 //!
+//! The layout follows Tekla Structural Designer, SCIA Engineer and AxisVM.
 //! The window is a consumer of the kernel: this file holds the words the shell
-//! shows and the one action it can start, Solve. The solver is not linked to
-//! this build yet, so Solve says so in the viewport instead of printing a time
-//! it did not measure.
+//! shows and the one action it can start, Run analysis. The solver is not
+//! linked to this build yet, so Run analysis says so in the status bar
+//! instead of printing a time it did not measure.
 //!
 //! `--headless` prints the shell vocabulary and exits without opening a window,
 //! which is what a build machine or a test can check.
 
 slint::include_modules!();
 
-/// The mode pills in the header, in the order a reader expects.
+/// The ribbon tabs, in the order a reader expects: file, modelling, loads,
+/// analysis, design, view.
 const TABS: [&str; 6] = ["File", "Geometry", "Loads", "Analysis", "Design", "View"];
-
-/// The left rail, one command per entry.
-const RAIL: [&str; 5] = ["Model", "Loads", "Run", "Checks", "View"];
 
 /// What the window calls itself.
 const TITLE: &str = "Nodris";
 
-/// What the model stepper shows while no model is open.
+/// What the menu bar and view toolbar show while no model is open.
 const MODEL: &str = "no model";
 
 /// The model tree: section rows are always named; child rows are dimmed while
@@ -64,7 +63,6 @@ fn main() -> Result<(), slint::PlatformError> {
         );
         println!("units: {UNITS}");
         println!("tabs: {}", TABS.join(", "));
-        println!("rail: {}", RAIL.join(", "));
         println!("body: {EMPTY}");
         println!("note: {NOTE}");
         return Ok(());
@@ -81,10 +79,9 @@ fn main() -> Result<(), slint::PlatformError> {
     ));
     window.set_empty_text(EMPTY.into());
     window.set_tabs(strings(&TABS));
-    window.set_rail(strings(&RAIL));
 
-    // Solve has nothing to call yet, so it reports that once and keeps the
-    // viewport honest.
+    // Run analysis has nothing to call yet, so it reports that once and keeps
+    // the status bar honest.
     let handle = window.as_weak();
     window.on_run_solve(move || {
         if let Some(window) = handle.upgrade() {

@@ -606,7 +606,7 @@ mod tests {
                 210_000.0,
                 0.3,
             ))
-            .unwrap();
+            .expect("the test material is valid");
         model
             .add_section(Section::new(
                 SectionId::new(2),
@@ -618,7 +618,7 @@ mod tests {
                 2.01e-7,
                 1.0e-7,
             ))
-            .unwrap();
+            .expect("the test section is valid");
         model
     }
 
