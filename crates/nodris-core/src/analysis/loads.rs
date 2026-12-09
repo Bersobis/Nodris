@@ -40,12 +40,6 @@ pub enum LoadError {
         /// The missing node.
         node: NodeId,
     },
-    /// A nodal load lands on a tied degree of freedom, which has no equation
-    /// of its own yet.
-    TiedDof {
-        /// The node carrying the load.
-        node: NodeId,
-    },
     /// A member load carries a moment per unit length, which the element's
     /// equivalent-load hook does not take.
     MemberMoment {
@@ -71,11 +65,6 @@ impl std::fmt::Display for LoadError {
             Self::MissingNode { node } => {
                 write!(f, "a nodal load references unknown node {}", node.get())
             }
-            Self::TiedDof { node } => write!(
-                f,
-                "a nodal load lands on tied node {}, whose load is not yet projected onto its masters",
-                node.get()
-            ),
             Self::MemberMoment { member } => write!(
                 f,
                 "member {} carries a moment per unit length, which has no consistent nodal equivalent yet",
@@ -287,9 +276,6 @@ impl LoadPlan {
                 .node(entry.node)
                 .ok_or(LoadError::MissingNode { node: entry.node })?;
             let dofs = crate::element::node_dofs(position);
-            if dofs.iter().any(|dof| set.ties().is_tied(*dof)) {
-                return Err(LoadError::TiedDof { node: entry.node });
-            }
             let components: [Real; 6] = [
                 entry.force[0],
                 entry.force[1],
@@ -299,7 +285,7 @@ impl LoadPlan {
                 entry.moment[2],
             ];
             for (value, dof) in components.iter().zip(dofs) {
-                right_hand_side[dof] += value;
+                add_force(&mut right_hand_side, set, dof, *value);
             }
         }
 
@@ -326,12 +312,7 @@ impl LoadPlan {
             // ones included: the solver ignores what has no equation, and
             // reaction recovery subtracts these entries from the supports.
             for (value, &dof) in equivalent.iter().zip(element.dofs()) {
-                if set.ties().is_tied(dof) {
-                    return Err(LoadError::TiedDof {
-                        node: model.nodes()[dof / crate::element::DOF_PER_NODE].id,
-                    });
-                }
-                right_hand_side[dof] += value;
+                add_force(&mut right_hand_side, set, dof, *value);
             }
         }
 
@@ -410,6 +391,23 @@ impl LoadPlan {
             }
             _ => Ok(None),
         }
+    }
+}
+
+/// Adds a force to the equations the degree of freedom reaches.
+///
+/// A tied degree of freedom has no equation of its own, so the force follows
+/// the constraint: `f_master += w · f_slave`. That is the transpose of the same
+/// weights the stiffness uses, which is what keeps the load work-equivalent
+/// rather than merely conserved.
+fn add_force(right_hand_side: &mut [Real], set: &ElementSet, dof: usize, value: Real) {
+    match set.ties().weights(dof) {
+        Some(masters) => {
+            for &(master, weight) in masters {
+                right_hand_side[master] += value * weight;
+            }
+        }
+        None => right_hand_side[dof] += value,
     }
 }
 
@@ -831,6 +829,95 @@ mod tests {
             .unwrap();
         model.apply_supports().unwrap();
         model
+    }
+
+    /// A patch with a truss hanging off the middle of one edge, so the member
+    /// end is tied to two control points with equal weights.
+    fn hanging_member_model() -> Model {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, x, y) in [(1, 0.0, 0.0), (2, 0.0, 2.0), (3, 2.0, 0.0), (4, 2.0, 2.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, y, 0.0))
+                .unwrap();
+        }
+        model
+            .add_node(Node::new(NodeId::new(5), 0.0, 1.0, 0.0))
+            .unwrap();
+        model
+            .add_node(Node::new(NodeId::new(6), -2.0, 1.0, 0.0))
+            .unwrap();
+        let knots = vec![0.0, 0.0, 1.0, 1.0];
+        model
+            .add_patch(crate::model::SplinePatch::unweighted(
+                crate::model::PatchId::new(7),
+                MaterialId::new(1),
+                0.02,
+                1,
+                1,
+                knots.clone(),
+                knots,
+                vec![
+                    vec![NodeId::new(1), NodeId::new(2)],
+                    vec![NodeId::new(3), NodeId::new(4)],
+                ],
+            ))
+            .unwrap();
+        model
+            .add_member(Member::new(
+                crate::model::MemberId::new(8),
+                NodeId::new(5),
+                NodeId::new(6),
+                SectionId::new(2),
+                0.0,
+                crate::model::ElementKind::Truss,
+            ))
+            .unwrap();
+        model
+            .add_load_case(LoadCase::new(LoadCaseId::new(9), "LC"))
+            .unwrap();
+        model
+            .add_load(crate::model::Load::Nodal {
+                case: LoadCaseId::new(9),
+                load: crate::model::NodalLoad::new(NodeId::new(5), [0.0, 0.0, -10.0], [0.0; 3]),
+            })
+            .unwrap();
+        model
+            .add_combination(Combination::new(
+                CombinationId::new(10),
+                "ULS",
+                vec![(LoadCaseId::new(9), 1.0)],
+            ))
+            .unwrap();
+        model
+    }
+
+    #[test]
+    fn a_load_on_a_tied_node_reaches_its_masters() {
+        let model = hanging_member_model();
+        let set = ElementSet::build(&model).expect("a valid hanging member");
+        let plan = LoadPlan::build(&model, CombinationId::new(10)).expect("a valid combination");
+        let right_hand_side = plan
+            .right_hand_side(&model, &set)
+            .expect("a tied load follows its tie");
+
+        // Node 5 sits halfway along the edge, so each control point carries
+        // half of the 10 kN pull and node 5 carries nothing itself.
+        assert!(
+            (right_hand_side[2] + 5.0).abs() < 1.0e-12,
+            "{right_hand_side:?}"
+        );
+        assert!(
+            (right_hand_side[8] + 5.0).abs() < 1.0e-12,
+            "{right_hand_side:?}"
+        );
+        let tied = 4 * crate::element::DOF_PER_NODE + 2;
+        assert!(right_hand_side[tied].abs() < 1.0e-12, "{right_hand_side:?}");
+
+        // Nothing was lost on the way.
+        let total: Real = right_hand_side.iter().sum();
+        assert!((total + 10.0).abs() < 1.0e-12, "{right_hand_side:?}");
     }
 
     #[test]

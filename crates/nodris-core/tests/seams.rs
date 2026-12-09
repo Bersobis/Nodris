@@ -7,11 +7,12 @@
 //! seam would show up as a larger displacement at the same load.
 
 use nodris_core::model::{
-    Area, AreaId, AreaKind, ElementKind, Material, MaterialId, Member, MemberId, Model, Node,
-    NodeId, PatchEdge, PatchId, PatchTie, PatchTieId, Restraints, Section, SectionId, SplinePatch,
-    Support, SupportDefinition, SupportDefinitionId,
+    Area, AreaId, AreaKind, Combination, CombinationId, ElementKind, Load, LoadCase, LoadCaseId,
+    Material, MaterialId, Member, MemberId, Model, NodalLoad, Node, NodeId, PatchEdge, PatchId,
+    PatchTie, PatchTieId, Restraints, Section, SectionId, SplinePatch, Support, SupportDefinition,
+    SupportDefinitionId,
 };
-use nodris_core::{assemble_stiffness, reactions, solve, ElementSet, TieKind};
+use nodris_core::{assemble_stiffness, reactions, solve, ElementSet, LoadPlan, TieKind};
 
 const DOF_PER_NODE: usize = 6;
 const MODULUS: f64 = 210_000_000.0;
@@ -339,4 +340,77 @@ fn a_mixed_frame_shell_model_balances_its_load() {
         .iter()
         .fold(0.0_f64, |largest, value| largest.max(value.abs()));
     assert!(moved > 1.0e-3, "{:?}", &displacement[tip..tip + 3]);
+}
+
+/// Adds a transverse nodal load in a case of its own, factored once.
+fn with_seam_load(mut model: Model, node: NodeId, load: f64) -> Model {
+    model
+        .add_load_case(LoadCase::new(LoadCaseId::new(20), "SEAM"))
+        .unwrap();
+    model
+        .add_load(Load::Nodal {
+            case: LoadCaseId::new(20),
+            load: NodalLoad::new(node, [0.0, 0.0, load], [0.0; 3]),
+        })
+        .unwrap();
+    model
+        .add_combination(Combination::new(
+            CombinationId::new(21),
+            "ULS",
+            vec![(LoadCaseId::new(20), 1.0)],
+        ))
+        .unwrap();
+    model
+}
+
+#[test]
+fn a_load_on_a_tied_seam_reaches_the_same_place() {
+    // The same 3 kN pull, applied to the seam of each model: at the shared
+    // node in the conforming one, at the duplicated node in the tied one.
+    let conforming = with_seam_load(strip(Seam::Shared), NodeId::new(3), -3.0);
+    let tied = with_seam_load(strip(Seam::Tied), NodeId::new(8), -3.0);
+
+    let mut conforming_set = ElementSet::build(&conforming).expect("a valid strip");
+    conforming_set.apply_supports(&conforming);
+    let mut tied_set = ElementSet::build(&tied).expect("a valid strip");
+    tied_set.apply_supports(&tied);
+
+    let conforming_plan =
+        LoadPlan::build(&conforming, CombinationId::new(21)).expect("a valid combination");
+    let tied_plan = LoadPlan::build(&tied, CombinationId::new(21)).expect("a valid combination");
+    let conforming_load = conforming_plan
+        .right_hand_side(&conforming, &conforming_set)
+        .expect("the load reaches the seam");
+    let tied_load = tied_plan
+        .right_hand_side(&tied, &tied_set)
+        .expect("the tied load follows its masters");
+
+    // Nothing is lost on the way through the tie.
+    let conforming_total: f64 = conforming_load.iter().sum();
+    let tied_total: f64 = tied_load.iter().sum();
+    assert!((conforming_total + 3.0).abs() < 1.0e-12);
+    assert!((tied_total - conforming_total).abs() < 1.0e-12);
+
+    let conforming_displacement = solve(
+        &conforming_set,
+        assemble_stiffness(&conforming_set),
+        &conforming_load,
+    )
+    .expect("the conforming strip solves");
+    let tied_displacement =
+        solve(&tied_set, assemble_stiffness(&tied_set), &tied_load).expect("the tied strip solves");
+
+    // The two models move the same way, so the tie put the load where the
+    // shared control point would have put it.
+    for node in 0..6 {
+        for component in 0..DOF_PER_NODE {
+            let dof = node * DOF_PER_NODE + component;
+            let expected = conforming_displacement[dof];
+            let actual = tied_displacement[dof];
+            assert!(
+                (actual - expected).abs() <= 1.0e-9 * expected.abs().max(1.0),
+                "node {node} component {component}: {actual} against {expected}"
+            );
+        }
+    }
 }
