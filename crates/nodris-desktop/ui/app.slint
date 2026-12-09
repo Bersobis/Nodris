@@ -24,6 +24,7 @@ import {
     RibbonGroup,
     ToolButton,
     DockHeader,
+    TableHeader,
     TreeRow,
     PropSection,
     PropRow,
@@ -176,7 +177,6 @@ export component AppWindow inherits Window {
 
                 for name[idx] in root.tabs : MenuWord {
                     label: name;
-                    dark: false;
                     on: root.active-tab == idx;
                     clicked => { root.active-tab = idx; }
                 }
@@ -201,17 +201,17 @@ export component AppWindow inherits Window {
                 if root.active-tab == 0 : RibbonGroup {
                     caption: "File";
                     width: 268px;
-                    RibbonButton { icon: @image-url("icons/new.svg"); icon-on: @image-url("icons/new_on.svg"); label: "New"; clicked => { root.command-triggered("New"); } }
-                    RibbonButton { icon: @image-url("icons/open.svg"); icon-on: @image-url("icons/open_on.svg"); label: "Open"; clicked => { root.command-triggered("Open"); } }
-                    RibbonButton { icon: @image-url("icons/save.svg"); icon-on: @image-url("icons/save_on.svg"); label: "Save"; clicked => { root.command-triggered("Save"); } }
-                    RibbonButton { icon: @image-url("icons/save-as.svg"); icon-on: @image-url("icons/save-as_on.svg"); label: "Save as"; clicked => { root.command-triggered("Save as"); } }
+                    RibbonButton { icon: @image-url("icons/new.svg"); label: "New"; clicked => { root.command-triggered("New"); } }
+                    RibbonButton { icon: @image-url("icons/open.svg"); label: "Open"; clicked => { root.command-triggered("Open"); } }
+                    RibbonButton { icon: @image-url("icons/save.svg"); label: "Save"; clicked => { root.command-triggered("Save"); } }
+                    RibbonButton { icon: @image-url("icons/save-as.svg"); label: "Save as"; clicked => { root.command-triggered("Save as"); } }
                 }
 
                 if root.active-tab == 0 : RibbonGroup {
                     caption: "Project";
                     width: 132px;
-                    RibbonButton { icon: @image-url("icons/start.svg"); icon-on: @image-url("icons/start_on.svg"); label: "Start"; clicked => { root.command-triggered("Start"); } }
-                    RibbonButton { icon: @image-url("icons/import.svg"); icon-on: @image-url("icons/import_on.svg"); label: "Import"; clicked => { root.command-triggered("Import"); } }
+                    RibbonButton { icon: @image-url("icons/start.svg"); label: "Start"; clicked => { root.command-triggered("Start"); } }
+                    RibbonButton { icon: @image-url("icons/import.svg"); label: "Import"; clicked => { root.command-triggered("Import"); } }
                 }
 
                 if root.active-tab == 1 : RibbonGroup {
@@ -248,8 +248,8 @@ export component AppWindow inherits Window {
                     width: 200px;
                     VerticalLayout {
                         spacing: 2px;
-                        RibbonSmall { icon: @image-url("icons/new-case.svg"); icon-on: @image-url("icons/new-case_on.svg"); label: "New case"; clicked => { root.command-triggered("New case"); } }
-                        RibbonSmall { icon: @image-url("icons/combination.svg"); icon-on: @image-url("icons/combination_on.svg"); label: "Combination"; clicked => { root.command-triggered("Combination"); } }
+                        RibbonSmall { icon: @image-url("icons/new-case.svg"); label: "New case"; clicked => { root.command-triggered("New case"); } }
+                        RibbonSmall { icon: @image-url("icons/combination.svg"); label: "Combination"; clicked => { root.command-triggered("Combination"); } }
                         RibbonSmall { icon: @image-url("icons/load-table.svg"); icon-on: @image-url("icons/load-table_on.svg"); label: "Load table"; armed: root.bottom-tab == 0; clicked => { root.bottom-tab = 0; } }
                     }
                 }
@@ -257,7 +257,7 @@ export component AppWindow inherits Window {
                 if root.active-tab == 3 : RibbonGroup {
                     caption: "Analysis";
                     width: 264px;
-                    RibbonButton { icon: @image-url("icons/run.svg"); icon-on: @image-url("icons/run_on.svg"); label: "Run analysis"; clicked => { root.run-solve(); } }
+                    RibbonButton { icon: @image-url("icons/run.svg"); label: "Run analysis"; clicked => { root.run-solve(); } }
                     RibbonButton { icon: @image-url("icons/linear.svg"); icon-on: @image-url("icons/linear_on.svg"); label: "Linear"; armed: root.analysis-kind == 0; clicked => { root.analysis-kind = 0; } }
                     RibbonButton { icon: @image-url("icons/buckling.svg"); icon-on: @image-url("icons/buckling_on.svg"); label: "Buckling"; armed: root.analysis-kind == 2; clicked => { root.analysis-kind = 2; } }
                     RibbonButton { icon: @image-url("icons/combinations.svg"); icon-on: @image-url("icons/combinations_on.svg"); label: "Combinations"; armed: root.bottom-tab == 1; clicked => { root.bottom-tab = 1; } }
@@ -269,8 +269,8 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         spacing: 2px;
                         RibbonSmall { icon: @image-url("icons/results-browser.svg"); icon-on: @image-url("icons/results-browser_on.svg"); label: "Results browser"; armed: root.bottom-tab == 2; clicked => { root.bottom-tab = 2; } }
-                        RibbonSmall { icon: @image-url("icons/report.svg"); icon-on: @image-url("icons/report_on.svg"); label: "Report"; clicked => { root.command-triggered("Report"); } }
-                        RibbonSmall { icon: @image-url("icons/export.svg"); icon-on: @image-url("icons/export_on.svg"); label: "Export"; clicked => { root.command-triggered("Export"); } }
+                        RibbonSmall { icon: @image-url("icons/report.svg"); label: "Report"; clicked => { root.command-triggered("Report"); } }
+                        RibbonSmall { icon: @image-url("icons/export.svg"); label: "Export"; clicked => { root.command-triggered("Export"); } }
                     }
                 }
 
@@ -278,7 +278,7 @@ export component AppWindow inherits Window {
                     caption: "Design";
                     width: 264px;
                     RibbonButton { icon: @image-url("icons/steel.svg"); icon-on: @image-url("icons/steel_on.svg"); label: "Steel member"; armed: root.active-tool == "Steel member"; clicked => { root.active-tool = "Steel member"; root.tool-selected("Steel member"); } }
-                    RibbonButton { icon: @image-url("icons/concrete.svg"); icon-on: @image-url("icons/concrete_on.svg"); label: "Concrete member"; armed: root.active-tool == "Concrete member"; clicked => { root.active-tool = "Concrete member"; root.tool-selected("Concrete member"); } }
+                    RibbonButton { icon: @image-url("icons/rc.svg"); icon-on: @image-url("icons/rc_on.svg"); label: "Concrete member"; armed: root.active-tool == "Concrete member"; clicked => { root.active-tool = "Concrete member"; root.tool-selected("Concrete member"); } }
                     RibbonButton { icon: @image-url("icons/plate-check.svg"); icon-on: @image-url("icons/plate-check_on.svg"); label: "Plate check"; armed: root.active-tool == "Plate check"; clicked => { root.active-tool = "Plate check"; root.tool-selected("Plate check"); } }
                     RibbonButton { icon: @image-url("icons/code-check.svg"); icon-on: @image-url("icons/code-check_on.svg"); label: "Code check"; armed: root.active-tool == "Code check"; clicked => { root.active-tool = "Code check"; root.tool-selected("Code check"); } }
                 }
@@ -288,16 +288,16 @@ export component AppWindow inherits Window {
                     width: 200px;
                     VerticalLayout {
                         spacing: 2px;
-                        RibbonSmall { icon: @image-url("icons/design-report.svg"); icon-on: @image-url("icons/design-report_on.svg"); label: "Design report"; clicked => { root.command-triggered("Design report"); } }
-                        RibbonSmall { icon: @image-url("icons/ratios.svg"); icon-on: @image-url("icons/ratios_on.svg"); label: "Ratios"; clicked => { root.command-triggered("Ratios"); } }
-                        RibbonSmall { icon: @image-url("icons/export.svg"); icon-on: @image-url("icons/export_on.svg"); label: "Export"; clicked => { root.command-triggered("Export"); } }
+                        RibbonSmall { icon: @image-url("icons/design-report.svg"); label: "Design report"; clicked => { root.command-triggered("Design report"); } }
+                        RibbonSmall { icon: @image-url("icons/ratios.svg"); label: "Ratios"; clicked => { root.command-triggered("Ratios"); } }
+                        RibbonSmall { icon: @image-url("icons/export.svg"); label: "Export"; clicked => { root.command-triggered("Export"); } }
                     }
                 }
 
                 if root.active-tab == 5 : RibbonGroup {
                     caption: "View";
                     width: 264px;
-                    RibbonButton { icon: @image-url("icons/fit.svg"); icon-on: @image-url("icons/fit_on.svg"); label: "Fit view"; clicked => { root.command-triggered("Fit view"); } }
+                    RibbonButton { icon: @image-url("icons/fit.svg"); label: "Fit view"; clicked => { root.command-triggered("Fit view"); } }
                     RibbonButton { icon: @image-url("icons/wireframe.svg"); icon-on: @image-url("icons/wireframe_on.svg"); label: "Wireframe"; armed: root.shading == 1; clicked => { root.shading = 1; } }
                     RibbonButton { icon: @image-url("icons/shaded.svg"); icon-on: @image-url("icons/shaded_on.svg"); label: "Shaded"; armed: root.shading == 0; clicked => { root.shading = 0; } }
                     RibbonButton { icon: @image-url("icons/orbit.svg"); icon-on: @image-url("icons/orbit_on.svg"); label: "Orbit"; armed: root.active-tool == "Orbit"; clicked => { root.active-tool = "Orbit"; root.tool-selected("Orbit"); } }
@@ -380,11 +380,11 @@ export component AppWindow inherits Window {
                             ToolButton { icon: @image-url("icons/top.svg"); icon-on: @image-url("icons/top_on.svg"); label: "Top"; on: root.camera == 0; clicked => { root.camera = 0; } }
                             ToolButton { icon: @image-url("icons/front.svg"); icon-on: @image-url("icons/front_on.svg"); label: "Front"; on: root.camera == 1; clicked => { root.camera = 1; } }
                             ToolButton { icon: @image-url("icons/side.svg"); icon-on: @image-url("icons/side_on.svg"); label: "Side"; on: root.camera == 2; clicked => { root.camera = 2; } }
-                            ToolButton { icon: @image-url("icons/wireframe.svg"); icon-on: @image-url("icons/wireframe_on.svg"); label: "Persp."; on: root.camera == 3; clicked => { root.camera = 3; } }
+                            ToolButton { icon: @image-url("icons/persp.svg"); icon-on: @image-url("icons/persp_on.svg"); label: "Persp."; on: root.camera == 3; clicked => { root.camera = 3; } }
 
                             Rectangle { width: 1px; height: 18px; background: Theme.chrome-line; }
 
-                            ToolButton { icon: @image-url("icons/fit.svg"); icon-on: @image-url("icons/fit_on.svg"); label: "Fit"; on: false; clicked => { root.command-triggered("Fit view"); } }
+                            ToolButton { icon: @image-url("icons/fit.svg"); label: "Fit"; clicked => { root.command-triggered("Fit view"); } }
                             ToolButton { icon: @image-url("icons/grid.svg"); icon-on: @image-url("icons/grid_on.svg"); label: "Grid"; on: root.grid; clicked => { root.grid = !root.grid; } }
                             ToolButton { icon: @image-url("icons/beam.svg"); icon-on: @image-url("icons/beam_on.svg"); label: "Members"; on: root.show-members; clicked => { root.show-members = !root.show-members; } }
                             ToolButton { icon: @image-url("icons/shells.svg"); icon-on: @image-url("icons/shells_on.svg"); label: "Shells"; on: root.show-shells; clicked => { root.show-shells = !root.show-shells; } }
@@ -537,7 +537,6 @@ export component AppWindow inherits Window {
 
                                     for name[idx] in ["Load cases", "Load combinations", "Results"] : MenuWord {
                                         label: name;
-                                        dark: false;
                                         on: root.bottom-tab == idx;
                                         clicked => { root.bottom-tab = idx; }
                                     }
@@ -555,22 +554,7 @@ export component AppWindow inherits Window {
                                 VerticalLayout {
                                     spacing: 0px;
 
-                                    Rectangle {
-                                        height: 20px;
-                                        background: Theme.ribbon-bg;
-
-                                        HorizontalLayout {
-                                            padding-left: 8px;
-                                            padding-right: 8px;
-                                            spacing: 4px;
-
-                                            Text { width: 28px; text: "No."; color: Theme.ink-dim; font-size: Theme.small-size; font-family: Theme.ui-font; font-weight: 700; vertical-alignment: center; }
-                                            Text { horizontal-stretch: 1; text: "Name"; color: Theme.ink-dim; font-size: Theme.small-size; font-family: Theme.ui-font; font-weight: 700; vertical-alignment: center; }
-                                            Text { width: 34%; text: "Kind"; color: Theme.ink-dim; font-size: Theme.small-size; font-family: Theme.ui-font; font-weight: 700; vertical-alignment: center; }
-                                        }
-                                    }
-
-                                    Rectangle { height: 1px; background: Theme.chrome-line; }
+                                    TableHeader { first-label: "No."; third-label: "Kind"; }
 
                                     ListView {
                                         vertical-stretch: 1;
@@ -595,22 +579,7 @@ export component AppWindow inherits Window {
                                 VerticalLayout {
                                     spacing: 0px;
 
-                                    Rectangle {
-                                        height: 20px;
-                                        background: Theme.ribbon-bg;
-
-                                        HorizontalLayout {
-                                            padding-left: 8px;
-                                            padding-right: 8px;
-                                            spacing: 4px;
-
-                                            Text { width: 52px; text: "Id"; color: Theme.ink-dim; font-size: Theme.small-size; font-family: Theme.ui-font; font-weight: 700; vertical-alignment: center; }
-                                            Text { horizontal-stretch: 1; text: "Name"; color: Theme.ink-dim; font-size: Theme.small-size; font-family: Theme.ui-font; font-weight: 700; vertical-alignment: center; }
-                                            Text { width: 34%; text: "Kind"; color: Theme.ink-dim; font-size: Theme.small-size; font-family: Theme.ui-font; font-weight: 700; vertical-alignment: center; }
-                                        }
-                                    }
-
-                                    Rectangle { height: 1px; background: Theme.chrome-line; }
+                                    TableHeader { first-label: "Id"; first-width: 52px; third-label: "Kind"; }
 
                                     ListView {
                                         vertical-stretch: 1;
@@ -667,7 +636,6 @@ export component AppWindow inherits Window {
 
                                 for name[idx] in ["Analysis", "Display"] : MenuWord {
                                     label: name;
-                                    dark: false;
                                     on: root.right-tab == idx;
                                     clicked => { root.right-tab = idx; }
                                 }
@@ -683,7 +651,7 @@ export component AppWindow inherits Window {
                             spacing: 4px;
 
                             if root.right-tab == 0 : PropSection { label: "Analysis settings"; }
-                            if root.right-tab == 0 : PropRow { label: "Method"; value: root.analysis-kind == 0 ? "Linear" : (root.analysis-kind == 1 ? "Second order" : "Buckling"); unit: ""; }
+                            if root.right-tab == 0 : PropRow { label: "Method"; value: root.second-order ? "Second order" : (root.analysis-kind == 2 ? "Buckling" : "Linear"); unit: ""; }
                             if root.right-tab == 0 : PropRow { label: "Load factor"; value: "—"; unit: "—"; }
                             if root.right-tab == 0 : PropRow { label: "Tolerance"; value: "—"; unit: "—"; }
 

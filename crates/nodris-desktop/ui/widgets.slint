@@ -8,11 +8,11 @@
 // with an orange edge, computed values take mint, and the user changes a
 // value with orange.
 //
-// Every icon is an SVG file in `icons/`, drawn on a 20 by 20 grid. Each one
-// comes in two files, a dark stroke for the stone plate and a light stroke for
-// the dark capsule a button takes when it is armed, so the same shape reads on
-// both backgrounds. Each control owns its look and raises one callback; it
-// holds no opinion about what the value means.
+// Every icon is an SVG file in `icons/`, drawn on a 20 by 20 grid with a dark
+// stroke for the stone plate. That file is the source. A command that can stay
+// armed also has a light file, which `scripts/make-icons.py` derives from it and
+// the control takes when it sits in the dark capsule. Each control owns its
+// look and raises one callback; it holds no opinion about what a value means.
 
 import { Theme } from "theme.slint";
 
@@ -20,7 +20,6 @@ import { Theme } from "theme.slint";
 export component MenuWord inherits Rectangle {
     in property <string> label: "";
     in property <bool> on: false;
-    in property <bool> dark: true;
     callback clicked;
 
     height: 100%;
@@ -30,7 +29,7 @@ export component MenuWord inherits Rectangle {
 
     word-text := Text {
         text: root.label;
-        color: root.on ? Theme.text-light : (root.dark ? Theme.text-light : Theme.ink);
+        color: root.on ? Theme.text-light : Theme.ink;
         font-size: Theme.ui-size;
         font-family: Theme.ui-font;
         font-weight: root.on ? 700 : 500;
@@ -67,8 +66,9 @@ export component RibbonButton inherits Rectangle {
 
             Image {
                 source: root.armed ? root.icon-on : root.icon;
-                width: 21px;
-                height: 21px;
+                width: 20px;
+                height: 20px;
+                image-fit: contain;
             }
         }
 
@@ -105,8 +105,9 @@ export component RibbonSmall inherits Rectangle {
 
         Image {
             source: root.armed ? root.icon-on : root.icon;
-            width: 14px;
-            height: 14px;
+            width: 16px;
+            height: 16px;
+            image-fit: contain;
         }
 
         small-text := Text {
@@ -120,6 +121,59 @@ export component RibbonSmall inherits Rectangle {
     }
 
     small-ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+/// The column headings of a docked table. The second column takes the space
+/// that is left, as the name column does in every row under it.
+export component TableHeader inherits Rectangle {
+    in property <string> first-label: "";
+    in property <length> first-width: 28px;
+    in property <string> third-label: "";
+    height: 20px;
+    background: Theme.ribbon-bg;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
+
+        Text {
+            width: root.first-width;
+            text: root.first-label;
+            color: Theme.ink-dim;
+            font-size: Theme.small-size;
+            font-family: Theme.ui-font;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: "Name";
+            color: Theme.ink-dim;
+            font-size: Theme.small-size;
+            font-family: Theme.ui-font;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Text {
+            width: 34%;
+            text: root.third-label;
+            color: Theme.ink-dim;
+            font-size: Theme.small-size;
+            font-family: Theme.ui-font;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Theme.chrome-line;
+    }
 }
 
 /// A captioned group of ribbon commands, with a divider on its right.
@@ -183,8 +237,9 @@ export component ToolButton inherits Rectangle {
 
         Image {
             source: root.on ? root.icon-on : root.icon;
-            width: 14px;
-            height: 14px;
+            width: 16px;
+            height: 16px;
+            image-fit: contain;
         }
 
         tool-text := Text {
@@ -246,7 +301,7 @@ export component TreeRow inherits Rectangle {
     background: root.active ? Theme.row-selected : (row-ta.has-hover ? Theme.row-hover : transparent);
     border-radius: Theme.radius-sm;
 
-    chevron := Rectangle {
+    Rectangle {
         x: 4px + root.depth * 16px;
         y: 5px;
         visible: root.expandable;
@@ -271,10 +326,11 @@ export component TreeRow inherits Rectangle {
 
     Image {
         x: 20px + root.depth * 16px;
-        y: 4px;
+        y: 3px;
         source: root.active ? root.icon-on : root.icon;
-        width: 14px;
-        height: 14px;
+        width: 16px;
+        height: 16px;
+        image-fit: contain;
     }
 
     Text {
@@ -507,8 +563,6 @@ export component CombinationRow inherits Rectangle {
     in property <string> kind: "";
 
     height: 24px;
-    background: combination-ta.has-hover ? Theme.row-hover : transparent;
-    border-radius: Theme.radius-sm;
 
     HorizontalLayout {
         padding-left: 8px;
@@ -545,8 +599,6 @@ export component CombinationRow inherits Rectangle {
             overflow: elide;
         }
     }
-
-    combination-ta := TouchArea { }
 }
 
 /// One result line: the quantity and its value. With no results the value
