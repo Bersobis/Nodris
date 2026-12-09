@@ -941,6 +941,14 @@ pub enum Load {
     },
 }
 
+/// True when a load refers to one of `nodes`.
+fn load_touches(load: &Load, nodes: &[NodeId]) -> bool {
+    match load {
+        Load::Nodal { load, .. } => nodes.contains(&load.node),
+        _ => false,
+    }
+}
+
 impl Load {
     /// The case that owns this load.
     pub const fn case(&self) -> LoadCaseId {
@@ -1472,6 +1480,79 @@ impl Model {
     /// Creates an empty model.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Removes every object a generator owns, from `first` upwards.
+    ///
+    /// A derived object is identified by its id alone, so the generator's
+    /// reserved range is what separates its work from the user's. Supports and
+    /// loads that sit on a generated node go with it: they describe that
+    /// geometry, and keeping them would leave the model referring to nodes that
+    /// no longer exist.
+    ///
+    /// A user object that depends on a generated node is refused rather than
+    /// silently broken. Nothing in the generator can produce such a reference,
+    /// so it means the file was edited, and the edit is the user's to keep.
+    pub fn clear_generated(&mut self, first: u32) -> Result<usize, ModelError> {
+        let generated: Vec<NodeId> = self
+            .nodes
+            .iter()
+            .filter(|node| node.id.get() >= first)
+            .map(|node| node.id)
+            .collect();
+        if generated.is_empty() {
+            return Ok(0);
+        }
+
+        for member in &self.members {
+            if member.id.get() < first
+                && (generated.contains(&member.start) || generated.contains(&member.end))
+            {
+                return Err(ModelError::DerivedInUse {
+                    user: ObjectRef::new(ObjectKind::Member, member.id.get()),
+                    node: generated
+                        .iter()
+                        .copied()
+                        .find(|node| *node == member.start || *node == member.end)
+                        .unwrap_or(member.start),
+                });
+            }
+        }
+        for area in &self.areas {
+            if area.id.get() < first {
+                if let Some(node) = area.nodes.iter().find(|node| generated.contains(node)) {
+                    return Err(ModelError::DerivedInUse {
+                        user: ObjectRef::new(ObjectKind::Area, area.id.get()),
+                        node: *node,
+                    });
+                }
+            }
+        }
+        for patch in &self.patches {
+            if let Some(node) = patch
+                .control_net
+                .iter()
+                .flatten()
+                .find(|node| generated.contains(node))
+            {
+                return Err(ModelError::DerivedInUse {
+                    user: ObjectRef::new(ObjectKind::Patch, patch.id.get()),
+                    node: *node,
+                });
+            }
+        }
+
+        let before = self.nodes.len() + self.members.len() + self.areas.len();
+        self.members.retain(|member| member.id.get() < first);
+        self.areas.retain(|area| area.id.get() < first);
+        self.supports.retain(|support| support.node.get() < first);
+        self.loads.retain(|load| !load_touches(load, &generated));
+        self.nodes.retain(|node| node.id.get() < first);
+        for node in &generated {
+            self.node_restraints.remove(node);
+        }
+        let after = self.nodes.len() + self.members.len() + self.areas.len();
+        Ok(before - after)
     }
 
     /// All nodes in insertion order.
@@ -2253,6 +2334,13 @@ pub enum ModelError {
     DuplicateSection { id: SectionId },
     /// A member id was used twice.
     DuplicateMember { id: MemberId },
+    /// A user object refers to a node the generator owns.
+    DerivedInUse {
+        /// The user object.
+        user: ObjectRef,
+        /// The generated node it refers to.
+        node: NodeId,
+    },
     /// A member references a node that is not in the model.
     UnknownNode { member: MemberId, node: NodeId },
     /// A member references a section that is not in the model.
@@ -2373,6 +2461,13 @@ impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ModelError::DuplicateNode { id } => write!(f, "duplicate node id {}", id.get()),
+            ModelError::DerivedInUse { user, node } => write!(
+                f,
+                "{} {} refers to generated node {}, which a re-expansion would remove",
+                user.kind.as_str(),
+                user.id.unwrap_or(0),
+                node.get()
+            ),
             ModelError::DuplicateMaterial { id } => {
                 write!(f, "duplicate material id {}", id.get())
             }
@@ -2586,6 +2681,7 @@ impl ModelError {
             ModelError::DuplicateMaterial { id } => ObjectRef::new(ObjectKind::Material, id.get()),
             ModelError::DuplicateSection { id } => ObjectRef::new(ObjectKind::Section, id.get()),
             ModelError::DuplicateMember { id } => ObjectRef::new(ObjectKind::Member, id.get()),
+            ModelError::DerivedInUse { user, .. } => *user,
             ModelError::UnknownNode { member, .. } => {
                 ObjectRef::new(ObjectKind::Member, member.get())
             }

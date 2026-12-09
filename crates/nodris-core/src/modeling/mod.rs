@@ -252,6 +252,24 @@ pub fn expand(document: &ModelingDocument, model: &mut Model) -> Result<Expansio
     Ok(expansion)
 }
 
+impl Model {
+    /// Expands the modeling document, replacing whatever an earlier expansion
+    /// produced.
+    ///
+    /// The first call and the tenth produce the same model: everything at or
+    /// above [`DERIVED_ID_BASE`] is cleared first, so a generator can be run
+    /// again after an edit without accumulating duplicates. User objects are
+    /// left alone, and a user object that depends on a generated node is
+    /// refused rather than quietly orphaned.
+    pub fn apply_modeling(
+        &mut self,
+        document: &ModelingDocument,
+    ) -> Result<Expansion, ModelingError> {
+        self.clear_generated(DERIVED_ID_BASE)?;
+        expand(document, self)
+    }
+}
+
 /// Every story level from `from` to `to`, in order, inclusive.
 fn levels_between(document: &ModelingDocument, from: u32, to: u32) -> Vec<u32> {
     let start = document
@@ -789,6 +807,83 @@ mod tests {
         let expansion = expand(&ModelingDocument::new(), &mut model).expect("an empty document");
         assert_eq!(expansion, Expansion::default());
         assert!(model.nodes().is_empty());
+    }
+
+    #[test]
+    fn applying_twice_produces_the_same_model() {
+        let mut model = model();
+        let document = two_storey_frame();
+        let first = model.apply_modeling(&document).expect("a valid document");
+        let ids: Vec<u32> = model.nodes().iter().map(|node| node.id.get()).collect();
+
+        let second = model.apply_modeling(&document).expect("a valid document");
+        assert_eq!(first, second);
+        assert_eq!(model.nodes().len(), 8);
+        assert_eq!(model.members().len(), 4);
+        let again: Vec<u32> = model.nodes().iter().map(|node| node.id.get()).collect();
+        assert_eq!(ids, again);
+    }
+
+    #[test]
+    fn a_user_object_survives_a_reexpansion() {
+        let mut model = model();
+        // A hand-drawn node and member, below the reserved range.
+        model
+            .add_node(Node::new(NodeId::new(5), 20.0, 0.0, 0.0))
+            .unwrap();
+        model
+            .add_node(Node::new(NodeId::new(6), 24.0, 0.0, 0.0))
+            .unwrap();
+        model
+            .add_member(Member::new(
+                MemberId::new(7),
+                NodeId::new(5),
+                NodeId::new(6),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Frame,
+            ))
+            .unwrap();
+
+        let document = two_storey_frame();
+        model.apply_modeling(&document).expect("a valid document");
+        model.apply_modeling(&document).expect("a valid document");
+
+        assert!(model.nodes().iter().any(|node| node.id == NodeId::new(5)));
+        assert!(model
+            .members()
+            .iter()
+            .any(|member| member.id == MemberId::new(7)));
+        assert_eq!(model.nodes().len(), 10);
+        assert_eq!(model.members().len(), 5);
+    }
+
+    #[test]
+    fn a_user_member_on_a_generated_node_is_refused() {
+        let mut model = model();
+        let document = two_storey_frame();
+        model.apply_modeling(&document).expect("a valid document");
+
+        // Reach into the generated geometry the way an edit would.
+        let generated = model.nodes()[0].id;
+        model
+            .add_node(Node::new(NodeId::new(5), 20.0, 0.0, 0.0))
+            .unwrap();
+        model
+            .add_member(Member::new(
+                MemberId::new(7),
+                NodeId::new(5),
+                generated,
+                SectionId::new(2),
+                0.0,
+                ElementKind::Frame,
+            ))
+            .unwrap();
+
+        assert!(matches!(
+            model.apply_modeling(&document),
+            Err(ModelingError::Model(ModelError::DerivedInUse { .. }))
+        ));
     }
 
     #[test]
