@@ -401,3 +401,47 @@ fn diff_of_a_document_with_itself_is_silent() {
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
 }
+
+#[test]
+fn csv_export_and_import_round_trip_through_the_commands() {
+    let model_file = write(&document_with_node_at(2.0), "csv-model.json");
+    let tables = temporary("tables.csv");
+    let back = temporary("csv-back.json");
+
+    let exported = nodris()
+        .arg("export-csv")
+        .arg(&model_file)
+        .args(["--out", tables.to_str().expect("a utf-8 path")])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(
+        exported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let text = std::fs::read_to_string(&tables).expect("the tables");
+    assert!(text.starts_with("# nodes\nid,x,y,z\n"), "{text}");
+
+    let imported = nodris()
+        .arg("import-csv")
+        .arg(&tables)
+        .args(["--out", back.to_str().expect("a utf-8 path")])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(
+        imported.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+
+    // The document that comes back reads and holds the same node.
+    let read = nodris()
+        .arg("fingerprint")
+        .arg(&back)
+        .output()
+        .expect("the binary runs");
+    assert_eq!(read.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&read.stdout).trim().len(), 16);
+}

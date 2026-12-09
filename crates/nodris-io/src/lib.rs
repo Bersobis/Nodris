@@ -12,6 +12,7 @@
 //! migration path planned for a later step.
 
 pub mod compare;
+pub mod csv;
 pub mod fingerprint;
 pub mod json;
 mod model_json;

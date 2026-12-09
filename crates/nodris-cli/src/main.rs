@@ -12,6 +12,7 @@ use nodris_core::design::{buckling_factor, DesignBasis, DesignReport};
 use nodris_core::model::{CombinationId, ObjectRef, Severity};
 use nodris_core::modeling::{is_blocking, validate_issues};
 use nodris_io::compare::compare;
+use nodris_io::csv as tables;
 use nodris_io::fingerprint::model_fingerprint;
 use nodris_io::{migrate_model_text, read_model_document, write_model_document, ImportMode};
 
@@ -28,6 +29,8 @@ fn main() -> ExitCode {
         Some("migrate") => ExitCode::from(migrate(arguments.collect())),
         Some("fingerprint") => ExitCode::from(fingerprint(arguments.collect())),
         Some("diff") => ExitCode::from(diff(arguments.collect())),
+        Some("export-csv") => ExitCode::from(export_csv(arguments.collect())),
+        Some("import-csv") => ExitCode::from(import_csv(arguments.collect())),
         Some("--help" | "-h") | None => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -57,7 +60,115 @@ const USAGE: &str = "nodris modeling <file> [--check] [--out FILE] [--json]
     prints the model's fingerprint, sixteen hex digits
 
   diff <left> <right>
-    lists the objects that were added, removed or changed, one per line";
+    lists the objects that were added, removed or changed, one per line
+
+  export-csv <model.json> --out FILE
+  import-csv <tables.csv> --out FILE
+    the model tables, with a documented column contract";
+
+/// `export-csv <model.json> --out FILE`.
+fn export_csv(arguments: Vec<String>) -> u8 {
+    let Some((file, out)) = two_paths(arguments, "export-csv") else {
+        return FAILED;
+    };
+    let model = match read_model(&file) {
+        Ok(model) => model,
+        Err(code) => return code,
+    };
+    match std::fs::write(&out, tables::export(&model)) {
+        Ok(()) => {
+            println!("{out}: {} tables", tables::TABLES.len());
+            0
+        }
+        Err(error) => {
+            eprintln!("{out}: {error}");
+            FAILED
+        }
+    }
+}
+
+/// `import-csv <tables.csv> --out FILE`.
+fn import_csv(arguments: Vec<String>) -> u8 {
+    let Some((file, out)) = two_paths(arguments, "import-csv") else {
+        return FAILED;
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("{file}: {error}");
+            return FAILED;
+        }
+    };
+    let model = match tables::import(&text) {
+        Ok(model) => model,
+        Err(error) => {
+            eprintln!("{file}: {error}");
+            return FAILED;
+        }
+    };
+    let document = nodris_io::ModelDocument {
+        model,
+        schema_version: nodris_io::SCHEMA_VERSION,
+        modeling: None,
+        unknown_root: Default::default(),
+    };
+    match write_model_document(&document) {
+        Ok(text) => {
+            if let Err(error) = std::fs::write(&out, text) {
+                eprintln!("{out}: {error}");
+                return FAILED;
+            }
+            0
+        }
+        Err(error) => {
+            eprintln!("{out}: {error}");
+            FAILED
+        }
+    }
+}
+
+/// Reads a document's model, reporting through the exit code.
+fn read_model(file: &str) -> Result<nodris_core::model::Model, u8> {
+    let text = std::fs::read_to_string(file).map_err(|error| {
+        eprintln!("{file}: {error}");
+        FAILED
+    })?;
+    let document = read_model_document(&text, ImportMode::Permissive).map_err(|error| {
+        eprintln!("{file}: {error}");
+        FAILED
+    })?;
+    Ok(document.document.model)
+}
+
+/// The input and `--out` of a command that converts one file to another.
+fn two_paths(arguments: Vec<String>, command: &str) -> Option<(String, String)> {
+    let mut file: Option<String> = None;
+    let mut out: Option<String> = None;
+    let mut remaining = arguments.into_iter();
+    while let Some(argument) = remaining.next() {
+        match argument.as_str() {
+            "--out" => match remaining.next() {
+                Some(path) => out = Some(path),
+                None => {
+                    eprintln!("--out needs a file name");
+                    return None;
+                }
+            },
+            other if other.starts_with("--") => {
+                eprintln!("unknown option `{other}`");
+                return None;
+            }
+            other => file = Some(other.to_string()),
+        }
+    }
+    match (file, out) {
+        (Some(file), Some(out)) => Some((file, out)),
+        _ => {
+            eprintln!("{command} needs an input and --out\n\n{USAGE}");
+            None
+        }
+    }
+}
 
 /// `diff <left> <right>`.
 ///
