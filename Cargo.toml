@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/nodris-core", "crates/nodris-io", "crates/nodris-cli"]
+members = [
+    "crates/nodris-core",
+    "crates/nodris-io",
+    "crates/nodris-cli",
+    "crates/nodris-desktop",
+]
 
 [workspace.package]
 version = "0.1.0"

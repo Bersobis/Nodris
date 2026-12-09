@@ -1,0 +1,60 @@
+// The application shell.
+//
+// This file owns layout and nothing else. The words on screen — the menu
+// names, the title, the panel labels — are passed in from Rust, so the UI
+// vocabulary has one home and the window speaks the same terms as the model.
+// An event handler here may raise an action; it must not decide what the
+// action means.
+
+export component AppWindow inherits Window {
+    // Vocabulary, supplied by the shell in `main.rs`.
+    in property <[string]> menu;
+    in property <string> title-text;
+    in property <string> empty-text;
+
+    title: root.title-text;
+    width: 1200px;
+    height: 800px;
+    background: #ffffff;
+
+    VerticalLayout {
+        // Menu bar.
+        Rectangle {
+            height: 30px;
+            background: #f4f5f7;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                spacing: 18px;
+                alignment: start;
+
+                for item in root.menu : Text {
+                    text: item;
+                    color: #1c1e21;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // A hairline under the menu bar.
+        Rectangle {
+            height: 1px;
+            background: #d8dade;
+        }
+
+        // Body. The panels arrive in later steps; for now the viewport is the
+        // whole body and says what it is waiting for.
+        Rectangle {
+            background: #fbfbfc;
+
+            Text {
+                text: root.empty-text;
+                color: #6b7075;
+                font-size: 15px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

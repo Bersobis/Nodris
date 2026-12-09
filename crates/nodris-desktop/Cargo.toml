@@ -1,0 +1,16 @@
+[package]
+name = "nodris-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Desktop shell for Nodris"
+
+[[bin]]
+name = "nodris-desktop"
+path = "src/main.rs"
+
+[dependencies]
+slint = "1"
+
+[build-dependencies]
+slint-build = "1"
