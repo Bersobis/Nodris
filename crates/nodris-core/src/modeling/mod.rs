@@ -13,8 +13,20 @@
 
 use std::fmt;
 
+mod commands;
+
+pub use commands::{
+    apply_case, apply_material, apply_section, CaseCommand, MaterialCommand, Reference,
+    SectionCommand,
+};
+
+use std::collections::HashMap;
+
 use crate::math::Real;
-use crate::model::{AreaKind, ElementKind, MaterialId, Model, SectionId};
+use crate::model::{
+    Area, AreaId, AreaKind, ElementKind, MaterialId, Member, MemberId, Model, ModelError, Node,
+    NodeId, SectionId,
+};
 
 /// Version this build writes.
 pub const MODELING_VERSION: u32 = 1;
@@ -48,6 +60,15 @@ pub enum ModelingError {
         /// The story it names.
         story: u32,
     },
+    /// A generator uses a rule this build does not implement.
+    UnsupportedPattern {
+        /// The generator's id.
+        generator: u32,
+        /// The rule it asks for.
+        pattern: &'static str,
+    },
+    /// The model refused an object the expansion produced.
+    Model(ModelError),
     /// A generator names a section or material the model does not hold.
     UnknownReference {
         /// The generator's id.
@@ -77,6 +98,11 @@ impl fmt::Display for ModelingError {
                 f,
                 "generator {generator} names story {story}, which is not there"
             ),
+            Self::UnsupportedPattern { generator, pattern } => write!(
+                f,
+                "generator {generator} asks for {pattern} bracing, which this build does not generate"
+            ),
+            Self::Model(error) => write!(f, "{error}"),
             Self::UnknownReference {
                 generator,
                 what,
@@ -90,6 +116,164 @@ impl fmt::Display for ModelingError {
 }
 
 impl std::error::Error for ModelingError {}
+
+impl From<ModelError> for ModelingError {
+    fn from(error: ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+/// First id the generator hands out.
+///
+/// Everything below belongs to the user. A derived object above this line is
+/// identifiable, and can be removed and rebuilt without touching a hand-drawn
+/// node.
+pub const DERIVED_ID_BASE: u32 = 10_000_000;
+
+/// What an expansion produced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Expansion {
+    /// Nodes generated.
+    pub nodes: usize,
+    /// Members generated.
+    pub members: usize,
+    /// Areas generated.
+    pub areas: usize,
+}
+
+/// Generates nodes, members and areas from the document and adds them to the
+/// model.
+///
+/// The expansion is deterministic: the same document produces the same ids in
+/// the same order, which is what lets a later step remove them and rebuild.
+/// Nodes are shared between generators that meet at the same grid point and
+/// level, so a column and a slab corner are one node, not two.
+pub fn expand(document: &ModelingDocument, model: &mut Model) -> Result<Expansion, ModelingError> {
+    document.validate(model)?;
+    if document.is_empty() {
+        return Ok(Expansion::default());
+    }
+
+    let mut allocator = DERIVED_ID_BASE;
+    let mut next_id = || {
+        let id = allocator;
+        allocator += 1;
+        id
+    };
+    let elevations: HashMap<u32, Real> = document
+        .stories
+        .iter()
+        .map(|story| (story.id, story.elevation))
+        .collect();
+    let grids: HashMap<u32, &Grid> = document.grids.iter().map(|grid| (grid.id, grid)).collect();
+    let mut placed: HashMap<(u32, usize, usize, u32), NodeId> = HashMap::new();
+    let mut expansion = Expansion::default();
+
+    // Columns first, so the shared grid nodes exist before an area asks for
+    // them.
+    for frame in &document.frames {
+        let grid = grids[&frame.grid];
+        let levels = levels_between(document, frame.from_story, frame.to_story);
+        for (ix, x) in grid.x.iter().enumerate() {
+            for (iy, y) in grid.y.iter().enumerate() {
+                let mut below: Option<NodeId> = None;
+                for story in &levels {
+                    let node = match placed.get(&(frame.grid, ix, iy, *story)) {
+                        Some(node) => *node,
+                        None => {
+                            let id = NodeId::new(next_id());
+                            let elevation = elevations[story];
+                            model.add_node(Node::new(id, *x, *y, elevation))?;
+                            expansion.nodes += 1;
+                            placed.insert((frame.grid, ix, iy, *story), id);
+                            id
+                        }
+                    };
+                    if let Some(below) = below {
+                        model.add_member(Member::new(
+                            MemberId::new(next_id()),
+                            below,
+                            node,
+                            SectionId::new(frame.section),
+                            0.0,
+                            frame.kind,
+                        ))?;
+                        expansion.members += 1;
+                    }
+                    below = Some(node);
+                }
+            }
+        }
+    }
+
+    // Areas: one quad per grid cell at its story.
+    for area in &document.areas {
+        let grid = grids[&area.grid];
+        if grid.x.len() < 2 || grid.y.len() < 2 {
+            return Err(ModelingError::UnsupportedPattern {
+                generator: area.id,
+                pattern: "a single-axis grid",
+            });
+        }
+        for ix in 0..grid.x.len() - 1 {
+            for iy in 0..grid.y.len() - 1 {
+                let mut corners = [NodeId::new(0); 4];
+                for (slot, (dx, dy)) in [(0, 0), (1, 0), (1, 1), (0, 1)].into_iter().enumerate() {
+                    let key = (area.grid, ix + dx, iy + dy, area.story);
+                    corners[slot] = match placed.get(&key) {
+                        Some(node) => *node,
+                        None => {
+                            let id = NodeId::new(next_id());
+                            let elevation = elevations[&area.story];
+                            model.add_node(Node::new(
+                                id,
+                                grid.x[ix + dx],
+                                grid.y[iy + dy],
+                                elevation,
+                            ))?;
+                            expansion.nodes += 1;
+                            placed.insert(key, id);
+                            id
+                        }
+                    };
+                }
+                model.add_area(Area::new(
+                    AreaId::new(next_id()),
+                    corners,
+                    area.material,
+                    area.thickness,
+                    area.kind,
+                ))?;
+                expansion.areas += 1;
+            }
+        }
+    }
+
+    Ok(expansion)
+}
+
+/// Every story level from `from` to `to`, in order, inclusive.
+fn levels_between(document: &ModelingDocument, from: u32, to: u32) -> Vec<u32> {
+    let start = document
+        .stories
+        .iter()
+        .position(|story| story.id == from)
+        .unwrap_or(0);
+    let end = document
+        .stories
+        .iter()
+        .position(|story| story.id == to)
+        .unwrap_or(0);
+    let (low, high) = if start <= end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    document.stories[low..=high]
+        .iter()
+        .map(|story| story.id)
+        .collect()
+}
 
 /// A set of axis positions a generator places objects on.
 #[derive(Clone, Debug, PartialEq)]
@@ -513,6 +697,98 @@ mod tests {
                 version: MODELING_VERSION + 1,
             })
         );
+    }
+
+    /// A 2 by 2 grid with two stories and one column line generator.
+    fn two_storey_frame() -> ModelingDocument {
+        let mut document = ModelingDocument::new();
+        document.grids.push(Grid::new(
+            1,
+            "primary",
+            vec![0.0, 4.0],
+            vec![0.0, 4.0],
+            vec![0.0],
+        ));
+        document.stories.push(Story::new(1, "ground", 0.0));
+        document.stories.push(Story::new(2, "first", 3.0));
+        document.frames.push(FrameGenerator::new(
+            1,
+            "columns",
+            1,
+            1,
+            2,
+            2,
+            ElementKind::Frame,
+        ));
+        document
+    }
+
+    #[test]
+    fn a_two_storey_frame_expands_to_its_columns() {
+        let mut model = model();
+        let document = two_storey_frame();
+        let expansion = expand(&document, &mut model).expect("a valid document");
+
+        // Four grid points, two levels, one column per point per storey.
+        assert_eq!(expansion.nodes, 8);
+        assert_eq!(expansion.members, 4);
+        assert_eq!(expansion.areas, 0);
+        assert_eq!(model.nodes().len(), 8);
+        assert_eq!(model.members().len(), 4);
+    }
+
+    #[test]
+    fn every_derived_object_sits_above_the_reserved_id() {
+        let mut model = model();
+        expand(&two_storey_frame(), &mut model).expect("a valid document");
+        for node in model.nodes() {
+            assert!(node.id.get() >= DERIVED_ID_BASE, "{}", node.id.get());
+        }
+        for member in model.members() {
+            assert!(member.id.get() >= DERIVED_ID_BASE, "{}", member.id.get());
+        }
+    }
+
+    #[test]
+    fn the_same_document_expands_the_same_way() {
+        let mut first = model();
+        let mut second = model();
+        expand(&two_storey_frame(), &mut first).expect("a valid document");
+        expand(&two_storey_frame(), &mut second).expect("a valid document");
+
+        let ids: Vec<u32> = first.nodes().iter().map(|node| node.id.get()).collect();
+        let other: Vec<u32> = second.nodes().iter().map(|node| node.id.get()).collect();
+        assert_eq!(ids, other);
+    }
+
+    #[test]
+    fn an_area_generator_reuses_the_column_nodes() {
+        let mut model = model();
+        let mut document = two_storey_frame();
+        document.areas.push(AreaGenerator {
+            id: 3,
+            name: "slab".to_string(),
+            grid: 1,
+            story: 2,
+            material: MaterialId::new(1),
+            thickness: 0.2,
+            kind: AreaKind::Shell,
+        });
+
+        let expansion = expand(&document, &mut model).expect("a valid document");
+        // The four corners of the first-floor cell already exist as column
+        // heads, so the slab adds no nodes.
+        assert_eq!(expansion.nodes, 8);
+        assert_eq!(expansion.areas, 1);
+        assert_eq!(model.areas().len(), 1);
+    }
+
+    #[test]
+    fn an_empty_document_expands_to_nothing() {
+        let mut model = model();
+        let expansion = expand(&ModelingDocument::new(), &mut model).expect("an empty document");
+        assert_eq!(expansion, Expansion::default());
+        assert!(model.nodes().is_empty());
     }
 
     #[test]
