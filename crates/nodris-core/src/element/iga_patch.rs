@@ -347,6 +347,10 @@ impl Element for IgaPatchElement {
         &self.mass
     }
 
+    fn resultants(&self, d: &[Real]) -> Option<ShellForces> {
+        Some(self.forces_at(d, 0.5, 0.5))
+    }
+
     fn geometric_stiffness(&self, stress: InitialStress) -> Option<Vec<Real>> {
         Some(self.geometric_stiffness_matrix(stress))
     }

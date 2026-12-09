@@ -341,6 +341,10 @@ impl Element for ShellElement {
         &self.mass
     }
 
+    fn resultants(&self, d: &[Real]) -> Option<ShellForces> {
+        Some(self.forces_at(d, 0.0, 0.0))
+    }
+
     fn geometric_stiffness(&self, stress: InitialStress) -> Option<Vec<Real>> {
         Some(self.geometric_stiffness_matrix(stress).to_vec())
     }

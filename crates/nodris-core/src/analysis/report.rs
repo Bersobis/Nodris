@@ -1,0 +1,380 @@
+//! Results of one combination, in the shape a report or a panel reads.
+//!
+//! The result structs hold plain numbers keyed by the model's own ids, never by
+//! the solver's equation numbers: an id survives a renumbering, a reorder or a
+//! refinement, and it is what a table row, a CSV column and a selected object
+//! all name. Serialisation belongs to the IO layer, which knows the document
+//! format; nothing here depends on it.
+//!
+//! Displacements and reactions are per node in global components. Member end
+//! forces are in the member's local axes, start node first, the same order
+//! [`Element::end_forces`] returns. Shell and patch resultants are at the
+//! element centre, in its local axes.
+//!
+//! [`Element::end_forces`]: crate::element::Element::end_forces
+
+use crate::analysis::{
+    assemble_stiffness, reactions, solve, BuildError, ElementSet, LoadError, LoadPlan, SolveFailure,
+};
+use crate::element::{ShellForces, DOF_PER_NODE};
+use crate::math::{Real, Vec3};
+use crate::model::{CombinationId, MemberId, Model, NodeId, ObjectKind, ObjectRef};
+
+/// Why a combination could not be turned into results.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReportError {
+    /// The model could not be turned into elements.
+    Build(BuildError),
+    /// The combination could not be turned into a load.
+    Load(LoadError),
+    /// The reduced system could not be solved.
+    Solve(SolveFailure),
+}
+
+impl std::fmt::Display for ReportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Build(error) => write!(f, "{error}"),
+            Self::Load(error) => write!(f, "{error}"),
+            Self::Solve(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ReportError {}
+
+/// Displacement and reaction of one node, in global components.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodeResult {
+    /// The node.
+    pub node: NodeId,
+    /// Translations then rotations, in model units.
+    pub displacement: [Real; DOF_PER_NODE],
+    /// Force then moment the supports carry, zero where the node is free.
+    pub reaction: [Real; DOF_PER_NODE],
+}
+
+/// End forces of one member, in its local axes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemberResult {
+    /// The member.
+    pub member: MemberId,
+    /// Axial, shear and moment at the start node, then at the end node.
+    pub end_forces: Vec<Real>,
+}
+
+/// Resultants of one area or patch at its centre, in local axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShellResult {
+    /// The area or patch.
+    pub owner: ObjectRef,
+    /// Membrane forces, bending moments and transverse shears.
+    pub forces: ShellForces,
+}
+
+/// Every result of one combination.
+#[derive(Clone, Debug)]
+pub struct AnalysisReport {
+    combination: CombinationId,
+    nodes: Vec<NodeResult>,
+    members: Vec<MemberResult>,
+    shells: Vec<ShellResult>,
+}
+
+impl AnalysisReport {
+    /// Solves one combination and collects its results.
+    pub fn assemble(model: &Model, combination: CombinationId) -> Result<Self, ReportError> {
+        let mut set = ElementSet::build(model).map_err(ReportError::Build)?;
+        set.apply_supports(model);
+        let plan = LoadPlan::build(model, combination).map_err(ReportError::Load)?;
+        let load = plan
+            .right_hand_side(model, &set)
+            .map_err(ReportError::Load)?;
+        let displacement =
+            solve(&set, assemble_stiffness(&set), &load).map_err(ReportError::Solve)?;
+        let reaction = reactions(&set, &displacement, &load);
+
+        let mut nodes = Vec::with_capacity(model.nodes().len());
+        for (position, node) in model.nodes().iter().enumerate() {
+            let dofs = crate::element::node_dofs(position);
+            let mut node_displacement = [0.0; DOF_PER_NODE];
+            let mut node_reaction = [0.0; DOF_PER_NODE];
+            for (component, &dof) in dofs.iter().enumerate() {
+                node_displacement[component] = displacement[dof];
+                node_reaction[component] = reaction[dof];
+            }
+            nodes.push(NodeResult {
+                node: node.id,
+                displacement: node_displacement,
+                reaction: node_reaction,
+            });
+        }
+
+        let mut members = Vec::new();
+        let mut shells = Vec::new();
+        for instance in set.elements() {
+            let element = instance.element();
+            let source = instance.source();
+            let local: Vec<Real> = element
+                .dofs()
+                .iter()
+                .map(|&dof| displacement[dof])
+                .collect();
+            let distributed = plan
+                .element_load(source)
+                .map(|global| element.axes().mul_vec(global))
+                .unwrap_or(Vec3::ZERO);
+            match source.kind {
+                ObjectKind::Member => {
+                    if let Some(id) = source.id {
+                        members.push(MemberResult {
+                            member: MemberId::new(id),
+                            end_forces: element.end_forces(&local, distributed),
+                        });
+                    }
+                }
+                ObjectKind::Area | ObjectKind::Patch => {
+                    if let Some(forces) = element.resultants(&local) {
+                        shells.push(ShellResult {
+                            owner: source,
+                            forces,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Ok(Self {
+            combination,
+            nodes,
+            members,
+            shells,
+        })
+    }
+
+    /// The combination these results belong to.
+    pub fn combination(&self) -> CombinationId {
+        self.combination
+    }
+
+    /// One result per model node, in model order.
+    pub fn nodes(&self) -> &[NodeResult] {
+        &self.nodes
+    }
+
+    /// One result per member, in model order.
+    pub fn members(&self) -> &[MemberResult] {
+        &self.members
+    }
+
+    /// One result per area and patch, in model order.
+    pub fn shells(&self) -> &[ShellResult] {
+        &self.shells
+    }
+
+    /// The result of one node, if it is in the model.
+    pub fn node(&self, node: NodeId) -> Option<&NodeResult> {
+        self.nodes.iter().find(|result| result.node == node)
+    }
+
+    /// The result of one member, if it carried a load or took part.
+    pub fn member(&self, member: MemberId) -> Option<&MemberResult> {
+        self.members.iter().find(|result| result.member == member)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        Combination, ElementKind, Load, LoadCase, LoadCaseId, Material, MaterialId, Member,
+        NodalLoad, Node, Section, SectionId, Support, SupportDefinition, SupportDefinitionId,
+    };
+
+    fn material() -> Material {
+        Material::from_mpa(MaterialId::new(1), "S355", 7850.0, 210_000.0, 0.3)
+    }
+
+    fn section() -> Section {
+        Section::new(
+            SectionId::new(2),
+            "IPE 300",
+            MaterialId::new(1),
+            5.38e-3,
+            8.356e-5,
+            6.04e-6,
+            2.01e-7,
+            1.0e-7,
+        )
+    }
+
+    /// A 2 m cantilever along X with a 1 kN tip load downwards.
+    fn cantilever_model() -> Model {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, x) in [(1, 0.0), (2, 2.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, 0.0, 0.0))
+                .unwrap();
+        }
+        model
+            .add_member(Member::new(
+                MemberId::new(3),
+                NodeId::new(1),
+                NodeId::new(2),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Frame,
+            ))
+            .unwrap();
+        model
+            .add_load_case(LoadCase::new(LoadCaseId::new(4), "LC"))
+            .unwrap();
+        model
+            .add_load(Load::Nodal {
+                case: LoadCaseId::new(4),
+                load: NodalLoad::new(NodeId::new(2), [0.0, 0.0, -1.0], [0.0; 3]),
+            })
+            .unwrap();
+        model
+            .add_combination(Combination::new(
+                CombinationId::new(5),
+                "ULS",
+                vec![(LoadCaseId::new(4), 1.0)],
+            ))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(6),
+                "FIXED",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        model
+            .add_support(Support::new(NodeId::new(1), SupportDefinitionId::new(6)))
+            .unwrap();
+        model.apply_supports().unwrap();
+        model
+    }
+
+    use crate::model::Restraints;
+
+    #[test]
+    fn a_cantilever_matches_the_closed_form() {
+        let model = cantilever_model();
+        let report =
+            AnalysisReport::assemble(&model, CombinationId::new(5)).expect("a valid model");
+
+        let length: Real = 2.0;
+        let stiffness: Real = 210_000_000.0 * 8.356e-5;
+        let tip = 1.0 * length.powi(3) / (3.0 * stiffness);
+
+        let root = report.node(NodeId::new(1)).expect("the root node");
+        let free = report.node(NodeId::new(2)).expect("the tip node");
+        assert!(
+            (free.displacement[2] + tip).abs() < 1.0e-9 * tip,
+            "{free:?}"
+        );
+        // The tip rotation follows from the same closed form.
+        let rotation = 1.0 * length.powi(2) / (2.0 * stiffness);
+        assert!(
+            (free.displacement[4].abs() - rotation).abs() < 1.0e-9 * rotation,
+            "{free:?}"
+        );
+
+        // The root carries the load back.
+        assert!((root.reaction[2] - 1.0).abs() < 1.0e-9, "{root:?}");
+        assert!(free.reaction.iter().all(|value| value.abs() < 1.0e-12));
+
+        // The member reports the same shear and moment at its fixed end.
+        let member = report.member(MemberId::new(3)).expect("the member");
+        assert_eq!(member.end_forces.len(), 2 * DOF_PER_NODE);
+        assert!(
+            (member.end_forces[2].abs() - 1.0).abs() < 1.0e-9,
+            "{:?}",
+            member.end_forces
+        );
+        assert!(
+            (member.end_forces[4].abs() - 1.0 * length).abs() < 1.0e-9,
+            "{:?}",
+            member.end_forces
+        );
+        assert!(report.shells().is_empty());
+    }
+
+    #[test]
+    fn a_loaded_shell_reports_its_resultants() {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        for (id, x, y) in [(1, 0.0, 0.0), (2, 2.0, 0.0), (3, 2.0, 2.0), (4, 0.0, 2.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, y, 0.0))
+                .unwrap();
+        }
+        let knots = vec![0.0, 0.0, 1.0, 1.0];
+        model
+            .add_patch(crate::model::SplinePatch::unweighted(
+                crate::model::PatchId::new(5),
+                MaterialId::new(1),
+                0.02,
+                1,
+                1,
+                knots.clone(),
+                knots,
+                vec![
+                    vec![NodeId::new(1), NodeId::new(2)],
+                    vec![NodeId::new(4), NodeId::new(3)],
+                ],
+            ))
+            .unwrap();
+        model
+            .add_load_case(LoadCase::new(LoadCaseId::new(6), "LC"))
+            .unwrap();
+        model
+            .add_load(Load::Patch {
+                case: LoadCaseId::new(6),
+                load: crate::model::PatchLoad::new(crate::model::PatchId::new(5), -1.0),
+            })
+            .unwrap();
+        model
+            .add_combination(Combination::new(
+                CombinationId::new(7),
+                "ULS",
+                vec![(LoadCaseId::new(6), 1.0)],
+            ))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(8),
+                "FIXED",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        for node in [2, 3] {
+            model
+                .add_support(Support::new(NodeId::new(node), SupportDefinitionId::new(8)))
+                .unwrap();
+        }
+        model.apply_supports().unwrap();
+
+        let report =
+            AnalysisReport::assemble(&model, CombinationId::new(7)).expect("a valid model");
+        assert_eq!(report.shells().len(), 1);
+        let forces = report.shells()[0].forces;
+        assert_eq!(report.shells()[0].owner.kind, ObjectKind::Patch);
+
+        for value in [
+            forces.n11, forces.n22, forces.n12, forces.m11, forces.m22, forces.m12, forces.v13,
+            forces.v23,
+        ] {
+            assert!(value.is_finite(), "{forces:?}");
+        }
+        // A transverse pressure bends the patch: the bending moment carries it
+        // and the membrane forces stay far smaller.
+        assert!(forces.m11.abs() > 1.0e-6, "{forces:?}");
+        assert!(forces.m11.abs() > forces.n11.abs(), "{forces:?}");
+        assert!(report.members().is_empty());
+    }
+}

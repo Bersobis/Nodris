@@ -341,6 +341,32 @@ impl LoadPlan {
         Ok(right_hand_side)
     }
 
+    /// The uniform global load this plan puts on one object, if any.
+    ///
+    /// Results read this to include the distributed load in an element's end
+    /// forces, so the reported forces match the ones the solve used.
+    pub fn element_load(&self, source: ObjectRef) -> Option<Vec3> {
+        let id = source.id?;
+        match source.kind {
+            ObjectKind::Member => self
+                .members
+                .iter()
+                .find(|entry| entry.member.get() == id)
+                .map(|entry| Vec3::new(entry.force[0], entry.force[1], entry.force[2])),
+            ObjectKind::Area => self
+                .areas
+                .iter()
+                .find(|entry| entry.0.get() == id)
+                .map(|entry| Vec3::new(0.0, 0.0, entry.1)),
+            ObjectKind::Patch => self
+                .patches
+                .iter()
+                .find(|entry| entry.0.get() == id)
+                .map(|entry| Vec3::new(0.0, 0.0, entry.1)),
+            _ => None,
+        }
+    }
+
     /// The uniform global load a distributed entry puts on one element.
     fn distributed_on(
         &self,

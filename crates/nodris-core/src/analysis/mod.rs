@@ -21,9 +21,11 @@
 
 mod assemble;
 mod loads;
+mod report;
 
 pub use assemble::{
     assemble_stiffness, bandwidth_of, internal_forces, reactions, solve, BuildError,
     ElementInstance, ElementSet, EquationMap, SolveFailure, StiffnessMatrix, TieKind, TieRows,
 };
 pub use loads::{LoadError, LoadPlan};
+pub use report::{AnalysisReport, MemberResult, NodeResult, ReportError, ShellResult};

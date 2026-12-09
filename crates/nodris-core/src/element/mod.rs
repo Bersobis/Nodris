@@ -264,6 +264,15 @@ pub trait Element {
     fn geometric_stiffness(&self, _stress: InitialStress) -> Option<Vec<Real>> {
         None
     }
+
+    /// Resultants at the element's own centre, for global-axis `d` in local
+    /// DOF order.
+    ///
+    /// `None` means the formulation reports no such quantity, which is the
+    /// case for a frame or a truss: their answer is the end forces.
+    fn resultants(&self, _d: &[Real]) -> Option<ShellForces> {
+        None
+    }
 }
 
 #[cfg(test)]
