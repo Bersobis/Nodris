@@ -64,6 +64,10 @@ impl From<SolveFailure> for ModalError {
     fn from(failure: SolveFailure) -> Self {
         match failure {
             SolveFailure::NoFreeEquations => Self::NoFreeEquations,
+            // Modal analysis builds its own vectors from the set, so a length
+            // mismatch cannot come from here; it is still mapped rather than
+            // panicked on.
+            SolveFailure::Length { .. } => Self::NoFreeEquations,
             SolveFailure::Solve(error) => Self::Solve(error),
         }
     }

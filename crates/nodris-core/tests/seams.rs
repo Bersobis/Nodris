@@ -165,7 +165,7 @@ fn a_conforming_two_patch_strip_balances_its_load() {
     for node in [4, 5] {
         force[node * DOF_PER_NODE + 2] = -1.0;
     }
-    let reaction = reactions(&set, &displacement, &force);
+    let reaction = reactions(&set, &displacement, &force).expect("matching vectors");
 
     // The two held nodes carry the tip load between them, and nothing else
     // takes any of it.
@@ -230,7 +230,7 @@ fn a_tied_strip_does_not_soften_the_seam() {
     for node in [4, 5] {
         force[node * DOF_PER_NODE + 2] = -1.0;
     }
-    let reaction = reactions(&tied_set, &tied_displacement, &force);
+    let reaction = reactions(&tied_set, &tied_displacement, &force).expect("matching vectors");
     let vertical: f64 = (0..tied_set.node_count())
         .map(|node| reaction[node * DOF_PER_NODE + 2])
         .sum();
@@ -318,7 +318,7 @@ fn a_mixed_frame_shell_model_balances_its_load() {
     }
     let displacement =
         solve(&set, assemble_stiffness(&set), &force).expect("the model is solvable");
-    let reaction = reactions(&set, &displacement, &force);
+    let reaction = reactions(&set, &displacement, &force).expect("matching vectors");
 
     // Every translation balances.
     for (component, value) in applied.iter().enumerate() {

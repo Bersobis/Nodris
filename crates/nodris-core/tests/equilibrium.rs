@@ -57,7 +57,7 @@ fn solve_model(model: &Model, combination: CombinationId) -> Solved {
         .right_hand_side(model, &set)
         .expect("the load reaches the equations");
     let displacement = solve(&set, assemble_stiffness(&set), &load).expect("the model is solvable");
-    let reaction = reactions(&set, &displacement, &load);
+    let reaction = reactions(&set, &displacement, &load).expect("matching vectors");
     Solved { set, reaction }
 }
 

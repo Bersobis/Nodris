@@ -915,6 +915,13 @@ pub fn add_geometric(matrix: &mut StiffnessMatrix, set: &ElementSet, stresses: &
 pub enum SolveFailure {
     /// No degree of freedom is an unknown, so there is nothing to solve.
     NoFreeEquations,
+    /// A vector is not indexed by the set's degrees of freedom.
+    Length {
+        /// How many entries the set has.
+        expected: usize,
+        /// How many the caller passed.
+        found: usize,
+    },
     /// The reduced matrix is singular or not positive definite.
     Solve(SolveError),
 }
@@ -925,6 +932,10 @@ impl std::fmt::Display for SolveFailure {
             Self::NoFreeEquations => {
                 write!(f, "no free degree of freedom: every one is held or empty")
             }
+            Self::Length { expected, found } => write!(
+                f,
+                "a vector has {found} entries where the set has {expected} degrees of freedom"
+            ),
             Self::Solve(error) => write!(f, "{error}"),
         }
     }
@@ -936,7 +947,8 @@ impl std::error::Error for SolveFailure {}
 /// freedom.
 ///
 /// `load` is indexed by global degree of freedom, like a result vector, and
-/// only the entries that have an equation reach the solver. The displacement
+/// only the entries that have an equation reach the solver. A vector of the
+/// wrong length is reported as [`SolveFailure::Length`] rather than indexed. The displacement
 /// of a restrained or deactivated degree of freedom is zero, which is what the
 /// support means and what reaction recovery needs.
 pub fn solve(
@@ -944,11 +956,12 @@ pub fn solve(
     matrix: StiffnessMatrix,
     load: &[Real],
 ) -> Result<Vec<Real>, SolveFailure> {
-    assert_eq!(
-        load.len(),
-        set.dof_count(),
-        "the load vector is indexed by global degree of freedom"
-    );
+    if load.len() != set.dof_count() {
+        return Err(SolveFailure::Length {
+            expected: set.dof_count(),
+            found: load.len(),
+        });
+    }
     let equations = set.equations();
     if equations.equation_count() == 0 {
         return Err(SolveFailure::NoFreeEquations);
@@ -988,13 +1001,14 @@ pub fn solve(
 ///
 /// The displacement vector is indexed by global degree of freedom, so a
 /// restrained entry is zero and contributes nothing, exactly as the support
-/// requires.
-pub fn internal_forces(set: &ElementSet, displacement: &[Real]) -> Vec<Real> {
-    assert_eq!(
-        displacement.len(),
-        set.dof_count(),
-        "the displacement vector is indexed by global degree of freedom"
-    );
+/// requires. A vector of the wrong length is reported, not indexed.
+pub fn internal_forces(set: &ElementSet, displacement: &[Real]) -> Result<Vec<Real>, SolveFailure> {
+    if displacement.len() != set.dof_count() {
+        return Err(SolveFailure::Length {
+            expected: set.dof_count(),
+            found: displacement.len(),
+        });
+    }
     let mut forces = vec![0.0; set.dof_count()];
     for instance in set.elements() {
         let element = instance.element();
@@ -1009,7 +1023,7 @@ pub fn internal_forces(set: &ElementSet, displacement: &[Real]) -> Vec<Real> {
             forces[dof] += force;
         }
     }
-    forces
+    Ok(forces)
 }
 
 /// Reactions at the restrained degrees of freedom, `K·d − p`.
@@ -1017,8 +1031,18 @@ pub fn internal_forces(set: &ElementSet, displacement: &[Real]) -> Vec<Real> {
 /// The result is indexed by global degree of freedom and is zero everywhere a
 /// support does not hold the node: a tie is not a support, and the residual at
 /// a free or tied degree of freedom is roundoff rather than a reaction.
-pub fn reactions(set: &ElementSet, displacement: &[Real], load: &[Real]) -> Vec<Real> {
-    let mut forces = internal_forces(set, displacement);
+pub fn reactions(
+    set: &ElementSet,
+    displacement: &[Real],
+    load: &[Real],
+) -> Result<Vec<Real>, SolveFailure> {
+    if load.len() != set.dof_count() {
+        return Err(SolveFailure::Length {
+            expected: set.dof_count(),
+            found: load.len(),
+        });
+    }
+    let mut forces = internal_forces(set, displacement)?;
     for (dof, (force, applied)) in forces.iter_mut().zip(load).enumerate() {
         if set.is_restrained(dof) {
             *force -= applied;
@@ -1026,7 +1050,7 @@ pub fn reactions(set: &ElementSet, displacement: &[Real], load: &[Real]) -> Vec<
             *force = 0.0;
         }
     }
-    forces
+    Ok(forces)
 }
 
 /// Material of an object, or the object named in the error.
@@ -1515,6 +1539,23 @@ mod tests {
     }
 
     #[test]
+    fn a_vector_of_the_wrong_length_is_reported() {
+        let model = bar_model();
+        let mut set = ElementSet::build(&model).expect("a valid bar");
+        set.apply_supports(&model);
+        let expected = set.dof_count();
+        let short = vec![0.0; expected - 1];
+        let failure = Some(SolveFailure::Length {
+            expected,
+            found: expected - 1,
+        });
+
+        assert_eq!(solve(&set, assemble_stiffness(&set), &short).err(), failure);
+        assert_eq!(internal_forces(&set, &short).err(), failure);
+        assert_eq!(reactions(&set, &short, &short).err(), failure);
+    }
+
+    #[test]
     fn a_truss_solves_once_its_empty_rotations_are_deactivated() {
         let model = bar_model();
         let mut set = ElementSet::build(&model).expect("a valid bar");
@@ -1543,7 +1584,7 @@ mod tests {
         );
         assert_eq!(displacement[0], 0.0);
 
-        let reaction = reactions(&set, &displacement, &load);
+        let reaction = reactions(&set, &displacement, &load).expect("matching vectors");
         assert!((reaction[0] + 100.0).abs() < 1.0e-9, "{reaction:?}");
         for dof in 1..set.dof_count() {
             assert!(reaction[dof].abs() < 1.0e-9, "{reaction:?}");
@@ -1782,7 +1823,7 @@ mod tests {
             }
             load
         };
-        let reaction = reactions(&set_tied, &tied_displacement, &load);
+        let reaction = reactions(&set_tied, &tied_displacement, &load).expect("matching vectors");
         let vertical: Real = (0..set_tied.node_count())
             .map(|node| reaction[node * DOF_PER_NODE + 2])
             .sum();
@@ -1871,7 +1912,7 @@ mod tests {
         let mut load = vec![0.0; set.dof_count()];
         load[5 * DOF_PER_NODE] = -10.0;
         let displacement = solve(&set, assemble_stiffness(&set), &load).expect("the model solves");
-        let reaction = reactions(&set, &displacement, &load);
+        let reaction = reactions(&set, &displacement, &load).expect("matching vectors");
 
         // The pull leaves through the two held corners.
         let along_x: Real = (0..set.node_count())

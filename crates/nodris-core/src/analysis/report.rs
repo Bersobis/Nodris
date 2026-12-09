@@ -92,7 +92,7 @@ impl AnalysisReport {
             .map_err(ReportError::Load)?;
         let displacement =
             solve(&set, assemble_stiffness(&set), &load).map_err(ReportError::Solve)?;
-        let reaction = reactions(&set, &displacement, &load);
+        let reaction = reactions(&set, &displacement, &load).map_err(ReportError::Solve)?;
 
         let mut nodes = Vec::with_capacity(model.nodes().len());
         for (position, node) in model.nodes().iter().enumerate() {

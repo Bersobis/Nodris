@@ -671,7 +671,8 @@ mod tests {
             &right_hand_side,
         )
         .expect("the beam solves");
-        let reaction = crate::analysis::reactions(&set, &displacement, &right_hand_side);
+        let reaction = crate::analysis::reactions(&set, &displacement, &right_hand_side)
+            .expect("matching vectors");
 
         // 5 kN/m over 4 m is 20 kN, shared equally by the two supports.
         assert!((reaction[2] - 10.0).abs() < 1.0e-9, "{reaction:?}");
@@ -791,7 +792,8 @@ mod tests {
         // Nothing can move, so the reactions are exactly the negative of the
         // equivalent load.
         let reaction =
-            crate::analysis::reactions(&set, &vec![0.0; set.dof_count()], &right_hand_side);
+            crate::analysis::reactions(&set, &vec![0.0; set.dof_count()], &right_hand_side)
+                .expect("matching vectors");
         (0..set.node_count())
             .map(|node| reaction[node * crate::element::DOF_PER_NODE + 2])
             .sum()
@@ -961,7 +963,8 @@ mod tests {
             &right_hand_side,
         )
         .expect("the column solves");
-        let reaction = crate::analysis::reactions(&set, &displacement, &right_hand_side);
+        let reaction = crate::analysis::reactions(&set, &displacement, &right_hand_side)
+            .expect("matching vectors");
 
         let weight = 7850.0 * 5.38e-3 * 9.81 / 1000.0 * 3.0;
         assert!((reaction[2] - weight).abs() < 1.0e-9, "{reaction:?}");
