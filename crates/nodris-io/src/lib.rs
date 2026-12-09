@@ -11,6 +11,7 @@
 //! unknown fields are reported but not yet kept, because that needs the
 //! migration path planned for a later step.
 
+pub mod json;
 mod model_json;
 mod modeling_json;
 
