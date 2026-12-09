@@ -25,6 +25,7 @@ pub mod analysis;
 pub mod element;
 pub mod math;
 pub mod model;
+pub mod modeling;
 pub mod spline;
 pub mod tie;
 pub mod units;

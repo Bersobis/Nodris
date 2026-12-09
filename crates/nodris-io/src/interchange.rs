@@ -19,6 +19,7 @@ use nodris_core::model::Model;
 use serde_json::{Map, Value};
 
 pub use crate::model_json::ROOT_KEYS;
+
 use crate::model_json::{model_from_value, model_to_value};
 #[cfg(test)]
 use crate::model_json::{
@@ -26,6 +27,7 @@ use crate::model_json::{
     NODAL_LOAD_KEYS, NODE_KEYS, PATCH_KEYS, PATCH_LOAD_KEYS, PATCH_TIE_KEYS, RESTRAINT_KEYS,
     SECTION_KEYS, SUPPORT_DEFINITION_KEYS, SUPPORT_KEYS,
 };
+use nodris_core::modeling::ModelingDocument;
 
 /// Version this build writes.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -37,11 +39,28 @@ pub const SCHEMA_KEY: &str = "schemaVersion";
 pub const MODEL_SCHEMA_V1: &str = include_str!("../schema/model-v1.schema.json");
 
 /// Root fields a strict v1 document must carry.
-pub const ROOT_REQUIRED: &[&str] = ROOT_KEYS;
+///
+/// Everything except the modeling section: a model drawn by hand has no
+/// generator behind it, and a v1 file written before the section existed must
+/// keep reading.
+pub const ROOT_REQUIRED: &[&str] = &[
+    "schemaVersion",
+    "nodes",
+    "materials",
+    "sections",
+    "members",
+    "areas",
+    "patches",
+    "loadCases",
+    "loads",
+    "combinations",
+    "supportDefinitions",
+    "supports",
+    "patchTies",
+];
 
-/// Root fields that may be omitted. The v1 document has none: permissive
-/// import treats a missing collection as empty, but strict import requires it.
-pub const ROOT_OPTIONAL: &[&str] = &[];
+/// Root fields that may be omitted.
+pub const ROOT_OPTIONAL: &[&str] = &["modeling"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportMode {
@@ -153,6 +172,8 @@ pub struct ModelDocument {
     pub model: Model,
     /// Declared version. Zero means the source had no version field.
     pub schema_version: u32,
+    /// The generator document, when the file carries one.
+    pub modeling: Option<ModelingDocument>,
     /// Root fields unknown to this schema, kept for a later write.
     pub unknown_root: Map<String, Value>,
 }
@@ -254,6 +275,15 @@ pub fn read_model_document(text: &str, mode: ImportMode) -> Result<ModelRead, In
     let mut notes = Vec::new();
     check_keys(root, "$", ROOT_KEYS, mode, &mut notes)?;
     let schema_version = read_version(root, mode, &mut notes)?;
+    let modeling = match root.get("modeling") {
+        Some(value) => Some(crate::modeling_json::read_modeling(
+            value,
+            "$.modeling",
+            mode,
+            &mut notes,
+        )?),
+        None => None,
+    };
     let model = model_from_value(root, mode, &mut notes)?;
     let unknown_root = root
         .iter()
@@ -264,6 +294,7 @@ pub fn read_model_document(text: &str, mode: ImportMode) -> Result<ModelRead, In
         document: ModelDocument {
             model,
             schema_version,
+            modeling,
             unknown_root,
         },
         notes,
@@ -282,6 +313,12 @@ pub fn document_to_value(document: &ModelDocument) -> Result<Value, InterchangeE
         }
     };
     root.insert(SCHEMA_KEY.to_string(), Value::from(document.schema_version));
+    if let Some(modeling) = &document.modeling {
+        root.insert(
+            "modeling".to_string(),
+            crate::modeling_json::modeling_to_value(modeling),
+        );
+    }
     for (key, value) in &document.unknown_root {
         root.insert(key.clone(), value.clone());
     }
@@ -486,6 +523,7 @@ mod tests {
         ModelDocument {
             model,
             schema_version: SCHEMA_VERSION,
+            modeling: None,
             unknown_root: Map::new(),
         }
     }
@@ -719,10 +757,82 @@ mod tests {
     }
 
     #[test]
+    fn a_document_without_modeling_still_reads_as_v1() {
+        let document = ModelDocument {
+            model: Model::new(),
+            schema_version: SCHEMA_VERSION,
+            modeling: None,
+            unknown_root: Map::new(),
+        };
+        let text = write_model_document(&document).unwrap();
+        assert!(!text.contains("modeling"), "{text}");
+
+        let read = read_model_document(&text, ImportMode::Strict).expect("a v1 document");
+        assert_eq!(read.document.schema_version, SCHEMA_VERSION);
+        assert!(read.document.modeling.is_none());
+    }
+
+    #[test]
+    fn a_modeling_section_round_trips() {
+        use nodris_core::modeling::{
+            AreaGenerator, BracingGenerator, BracingPattern, FrameGenerator, Grid, Story,
+        };
+
+        let mut modeling = ModelingDocument::new();
+        modeling.grids.push(Grid::new(
+            1,
+            "primary",
+            vec![0.0, 4.0],
+            vec![0.0, 4.0],
+            vec![0.0, 3.0],
+        ));
+        modeling.stories.push(Story::new(1, "ground", 0.0));
+        modeling.stories.push(Story::new(2, "first", 3.0));
+        modeling.frames.push(FrameGenerator::new(
+            1,
+            "columns",
+            1,
+            1,
+            2,
+            2,
+            ElementKind::Frame,
+        ));
+        modeling.bracing.push(BracingGenerator {
+            id: 2,
+            name: "bay".to_string(),
+            grid: 1,
+            from_story: 1,
+            to_story: 2,
+            section: 2,
+            pattern: BracingPattern::Chevron,
+        });
+        modeling.areas.push(AreaGenerator {
+            id: 3,
+            name: "slab".to_string(),
+            grid: 1,
+            story: 2,
+            material: MaterialId::new(1),
+            thickness: 0.2,
+            kind: AreaKind::Shell,
+        });
+
+        let document = ModelDocument {
+            model: Model::new(),
+            schema_version: SCHEMA_VERSION,
+            modeling: Some(modeling.clone()),
+            unknown_root: Map::new(),
+        };
+        let text = write_model_document(&document).unwrap();
+        let read = read_model_document(&text, ImportMode::Strict).expect("a v1 document");
+        assert_eq!(read.document.modeling, Some(modeling));
+    }
+
+    #[test]
     fn an_empty_model_round_trips() {
         let document = ModelDocument {
             model: Model::new(),
             schema_version: SCHEMA_VERSION,
+            modeling: None,
             unknown_root: Map::new(),
         };
         let text = write_model_document(&document).unwrap();

@@ -12,6 +12,7 @@
 //! migration path planned for a later step.
 
 mod model_json;
+mod modeling_json;
 
 pub mod interchange;
 

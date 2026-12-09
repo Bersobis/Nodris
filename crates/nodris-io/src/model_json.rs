@@ -22,6 +22,7 @@ pub const ROOT_KEYS: &[&str] = &[
     "supportDefinitions",
     "supports",
     "patchTies",
+    "modeling",
 ];
 
 pub(crate) const NODE_KEYS: &[&str] = &["id", "x", "y", "z"];
@@ -318,7 +319,7 @@ fn patch_tie_to_value(tie: &PatchTie) -> Value {
     Value::Object(object)
 }
 
-fn array(values: &[Value]) -> Value {
+pub(crate) fn array(values: &[Value]) -> Value {
     Value::Array(values.to_vec())
 }
 
@@ -460,7 +461,10 @@ fn field<'a>(
         })
 }
 
-fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, InterchangeError> {
+pub(crate) fn object<'a>(
+    value: &'a Value,
+    path: &str,
+) -> Result<&'a Map<String, Value>, InterchangeError> {
     value
         .as_object()
         .ok_or_else(|| InterchangeError::ExpectedType {
@@ -469,7 +473,7 @@ fn object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, In
         })
 }
 
-fn array_field<'a>(
+pub(crate) fn array_field<'a>(
     object: &'a Map<String, Value>,
     path: &str,
     key: &str,
@@ -482,7 +486,11 @@ fn array_field<'a>(
         })
 }
 
-fn u32_field(object: &Map<String, Value>, path: &str, key: &str) -> Result<u32, InterchangeError> {
+pub(crate) fn u32_field(
+    object: &Map<String, Value>,
+    path: &str,
+    key: &str,
+) -> Result<u32, InterchangeError> {
     field(object, path, key)?
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
@@ -492,7 +500,11 @@ fn u32_field(object: &Map<String, Value>, path: &str, key: &str) -> Result<u32, 
         })
 }
 
-fn f64_field(object: &Map<String, Value>, path: &str, key: &str) -> Result<f64, InterchangeError> {
+pub(crate) fn f64_field(
+    object: &Map<String, Value>,
+    path: &str,
+    key: &str,
+) -> Result<f64, InterchangeError> {
     let value = field(object, path, key)?;
     let number = value
         .as_f64()
@@ -509,7 +521,7 @@ fn f64_field(object: &Map<String, Value>, path: &str, key: &str) -> Result<f64, 
     }
 }
 
-fn str_field<'a>(
+pub(crate) fn str_field<'a>(
     object: &'a Map<String, Value>,
     path: &str,
     key: &str,
