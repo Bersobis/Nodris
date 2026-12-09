@@ -947,3 +947,276 @@ mod buckling_tests {
         assert_eq!(Axis::Z.as_str(), "z");
     }
 }
+
+/// Why a lateral-torsional check could not be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LtbError {
+    /// The section carries no warping constant, so `Mcr` would be a number
+    /// invented from zero.
+    MissingWarpingConstant,
+    /// The section carries no torsional constant, which `Mcr` needs in the same
+    /// way.
+    MissingTorsionConstant,
+    /// The unbraced length is not positive.
+    ZeroLength,
+}
+
+impl std::fmt::Display for LtbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingWarpingConstant => write!(
+                f,
+                "the section has no warping constant, so lateral-torsional buckling cannot be checked"
+            ),
+            Self::MissingTorsionConstant => write!(
+                f,
+                "the section has no torsional constant, so lateral-torsional buckling cannot be checked"
+            ),
+            Self::ZeroLength => write!(f, "the unbraced length must be positive"),
+        }
+    }
+}
+
+impl std::error::Error for LtbError {}
+
+/// Shear modulus from a Poisson ratio, in N/m².
+///
+/// `G` is what the warping term needs, so it is an argument rather than a
+/// constant: a different Poisson ratio moves it by a few percent and the caller
+/// should be able to say so.
+pub fn shear_modulus(poisson: Real) -> Real {
+    STEEL_MODULUS / (2.0 * (1.0 + poisson))
+}
+
+/// One lateral-torsional check, with every number that produced it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LtbCheck {
+    /// Elastic critical moment for the uniform-moment case, in kN·m.
+    pub m_cr: Real,
+    /// Slenderness `λ̄_LT`.
+    pub slenderness: Real,
+    /// Imperfection factor of the curve used.
+    pub alpha: Real,
+    /// The factor `Φ_LT`.
+    pub phi: Real,
+    /// The reduction factor `χ_LT`, never above one.
+    pub chi: Real,
+    /// Buckling resistance `Mb,Rd`, in kN·m.
+    pub m_b_rd: Real,
+}
+
+/// Elastic critical moment of a doubly symmetric I-section under uniform
+/// moment, EN 1993-1-1 6.3.2.2.
+///
+/// `Mcr = π²EIz/L² · √(Iw/Iz + L²GIt/(π²EIz))`, for a beam on fork supports
+/// with its ends free to warp and its compression flange unrestrained. A
+/// section without a warping or a torsional constant is refused: the formula
+/// would return a number built on zero and look entirely plausible.
+pub fn mcr_uniform_moment(
+    section: &crate::model::Section,
+    unbraced_length: Real,
+    shear: Real,
+) -> Result<Real, LtbError> {
+    if section.warping_constant <= 0.0 {
+        return Err(LtbError::MissingWarpingConstant);
+    }
+    if section.torsion_constant <= 0.0 {
+        return Err(LtbError::MissingTorsionConstant);
+    }
+    if unbraced_length.is_nan() || unbraced_length <= 0.0 {
+        return Err(LtbError::ZeroLength);
+    }
+
+    let bending = STEEL_MODULUS * section.inertia_z;
+    let length_squared = unbraced_length * unbraced_length;
+    let warping = section.warping_constant / section.inertia_z;
+    let torsion = length_squared * shear * section.torsion_constant
+        / (std::f64::consts::PI.powi(2) * bending);
+
+    Ok(
+        std::f64::consts::PI.powi(2) * bending / length_squared * (warping + torsion).sqrt()
+            / 1000.0,
+    )
+}
+
+/// Lateral-torsional buckling resistance, EN 1993-1-1 6.3.2.3.
+///
+/// The curve is an argument for the same reason it is in a flexural check: the
+/// standard's Table 6.4 picks it from the section's proportions, and a reader
+/// has to be able to see which one was used.
+pub fn ltb_check(
+    section: &crate::model::Section,
+    shape: &SectionShape,
+    yield_strength: Real,
+    unbraced_length: Real,
+    shear: Real,
+    curve: BucklingCurve,
+    factors: PartialFactors,
+) -> Result<LtbCheck, LtbError> {
+    let m_cr = mcr_uniform_moment(section, unbraced_length, shear)?;
+    let (w_pl_y, _) = plastic_modulus(shape);
+    let m_pl = w_pl_y * yield_strength / 1.0e6;
+    let slenderness = (m_pl / m_cr).sqrt();
+
+    let alpha = curve.alpha();
+    // Rolled sections use a plateau at 0.4 rather than 0.2 (6.3.2.3).
+    let plateau = 0.4;
+    let phi = 0.5 * (1.0 + alpha * (slenderness - plateau) + slenderness * slenderness);
+    let radicand = phi * phi - slenderness * slenderness;
+    let chi = if radicand > 0.0 {
+        (1.0 / (phi + radicand.sqrt())).min(1.0)
+    } else {
+        1.0
+    };
+
+    Ok(LtbCheck {
+        m_cr,
+        slenderness,
+        alpha,
+        phi,
+        chi,
+        m_b_rd: chi * m_pl / factors.gamma_m1,
+    })
+}
+
+#[cfg(test)]
+mod ltb_tests {
+    use super::*;
+    use crate::model::{MaterialId, Section, SectionId};
+
+    /// IPE 300, the section used throughout the suite.
+    fn ipe_300() -> Section {
+        Section::new(
+            SectionId::new(1),
+            "IPE 300",
+            MaterialId::new(1),
+            5.38e-3,
+            8.356e-5,
+            6.04e-6,
+            2.01e-7,
+            1.0e-7,
+        )
+    }
+
+    fn ipe_300_shape() -> SectionShape {
+        SectionShape::I {
+            h: 300.0,
+            b: 150.0,
+            tw: 7.1,
+            tf: 10.7,
+            r: 15.0,
+        }
+    }
+
+    #[test]
+    fn an_unrestrained_ipe_300_matches_the_published_check() {
+        // 6 m unbraced, S355, curve B, Poisson 0.3.
+        let check = ltb_check(
+            &ipe_300(),
+            &ipe_300_shape(),
+            355.0,
+            6.0,
+            shear_modulus(0.3),
+            BucklingCurve::B,
+            PartialFactors::default(),
+        )
+        .expect("the section carries both constants");
+
+        // Mcr = π²EIz/L² · √(Iw/Iz + L²GIt/(π²EIz)) = 87.4 kN·m.
+        assert!((check.m_cr - 87.45).abs() < 0.2, "{check:?}");
+        // λ̄_LT = √(Mpl/Mcr) = √(213.7/87.45) = 1.56.
+        assert!((check.slenderness - 1.563).abs() < 0.005, "{check:?}");
+        // χ_LT from curve B with the 0.4 plateau: 0.330.
+        assert!((check.chi - 0.3297).abs() < 0.002, "{check:?}");
+        // Mb,Rd = χ_LT Mpl = 0.330 × 213.7 = 70.5 kN·m.
+        assert!((check.m_b_rd - 70.5).abs() < 0.4, "{check:?}");
+    }
+
+    #[test]
+    fn a_short_beam_reaches_the_plastic_moment() {
+        // Half a metre between restraints: λ̄_LT is below the plateau, so χ = 1.
+        let check = ltb_check(
+            &ipe_300(),
+            &ipe_300_shape(),
+            355.0,
+            0.5,
+            shear_modulus(0.3),
+            BucklingCurve::B,
+            PartialFactors::default(),
+        )
+        .expect("the section carries both constants");
+        assert!(check.slenderness < 0.4, "{check:?}");
+        assert!((check.chi - 1.0).abs() < 1.0e-12, "{check:?}");
+        assert!((check.m_b_rd - 213.7).abs() < 0.1, "{check:?}");
+    }
+
+    #[test]
+    fn the_critical_moment_grows_with_the_warping_constant() {
+        let mut with_warping = ipe_300();
+        with_warping.warping_constant = 2.0e-7;
+        let plain = mcr_uniform_moment(&ipe_300(), 6.0, shear_modulus(0.3)).unwrap();
+        let doubled = mcr_uniform_moment(&with_warping, 6.0, shear_modulus(0.3)).unwrap();
+        assert!(doubled > plain, "{doubled} against {plain}");
+    }
+
+    #[test]
+    fn a_missing_warping_constant_is_refused() {
+        let mut section = ipe_300();
+        section.warping_constant = 0.0;
+        assert_eq!(
+            mcr_uniform_moment(&section, 6.0, shear_modulus(0.3)).err(),
+            Some(LtbError::MissingWarpingConstant)
+        );
+        assert_eq!(
+            ltb_check(
+                &section,
+                &ipe_300_shape(),
+                355.0,
+                6.0,
+                shear_modulus(0.3),
+                BucklingCurve::B,
+                PartialFactors::default(),
+            )
+            .err(),
+            Some(LtbError::MissingWarpingConstant)
+        );
+    }
+
+    #[test]
+    fn a_missing_torsion_constant_is_refused() {
+        let mut section = ipe_300();
+        section.torsion_constant = 0.0;
+        assert_eq!(
+            mcr_uniform_moment(&section, 6.0, shear_modulus(0.3)).err(),
+            Some(LtbError::MissingTorsionConstant)
+        );
+    }
+
+    #[test]
+    fn a_zero_length_is_refused() {
+        assert_eq!(
+            mcr_uniform_moment(&ipe_300(), 0.0, shear_modulus(0.3)).err(),
+            Some(LtbError::ZeroLength)
+        );
+    }
+
+    #[test]
+    fn the_check_stays_below_the_plastic_moment() {
+        let (w_pl_y, _) = plastic_modulus(&ipe_300_shape());
+        let m_pl = w_pl_y * 355.0 / 1.0e6;
+        for length in [1.0, 3.0, 6.0, 12.0] {
+            let check = ltb_check(
+                &ipe_300(),
+                &ipe_300_shape(),
+                355.0,
+                length,
+                shear_modulus(0.3),
+                BucklingCurve::B,
+                PartialFactors::default(),
+            )
+            .expect("the section carries both constants");
+            assert!(check.m_b_rd <= m_pl + 1.0e-9, "{length}: {check:?}");
+            assert!(check.chi <= 1.0, "{length}: {check:?}");
+        }
+    }
+}
