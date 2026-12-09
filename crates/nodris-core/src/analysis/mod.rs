@@ -23,13 +23,15 @@ mod assemble;
 mod envelope;
 mod loads;
 mod modal;
+mod p_delta;
 mod report;
 
 pub use assemble::{
-    assemble_stiffness, bandwidth_of, internal_forces, reactions, solve, BuildError,
+    add_geometric, assemble_stiffness, bandwidth_of, internal_forces, reactions, solve, BuildError,
     ElementInstance, ElementSet, EquationMap, SolveFailure, StiffnessMatrix, TieKind, TieRows,
 };
 pub use envelope::{governing, EnvelopePolicy, ResultComponent};
 pub use loads::{LoadError, LoadPlan};
 pub use modal::{natural_modes, ModalError, Mode};
+pub use p_delta::{p_delta, PDelta, PDeltaError, PDeltaResult};
 pub use report::{AnalysisReport, MemberResult, NodeResult, ReportError, ShellResult};

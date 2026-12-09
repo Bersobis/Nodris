@@ -13,8 +13,8 @@
 //! changing this one.
 
 use crate::element::{
-    node_dofs, Element, ElementError, FrameElement, IgaPatchElement, ShellElement, TrussElement,
-    DOF_PER_NODE,
+    node_dofs, Element, ElementError, FrameElement, IgaPatchElement, InitialStress, ShellElement,
+    TrussElement, DOF_PER_NODE,
 };
 use crate::math::{BandedMatrix, Real, SolveError, Vec3};
 use crate::model::{
@@ -862,6 +862,52 @@ pub fn assemble_stiffness(set: &ElementSet) -> StiffnessMatrix {
     }
 
     StiffnessMatrix { matrix, bandwidth }
+}
+
+/// Adds every element's geometric stiffness for a given initial-stress state.
+///
+/// `stresses` is parallel to `set.elements()`. An element with no initial-stress
+/// matrix contributes nothing, so a formulation that has none keeps its elastic
+/// stiffness and says so by returning `None`.
+///
+/// The loop follows [`assemble_stiffness`]: every ordered pair of local degrees
+/// of freedom is visited and the pair already in upper-triangle order is kept,
+/// which stays correct when a tie sends one degree of freedom to several
+/// masters.
+pub fn add_geometric(matrix: &mut StiffnessMatrix, set: &ElementSet, stresses: &[InitialStress]) {
+    for (instance, stress) in set.elements().iter().zip(stresses) {
+        let element = instance.element();
+        let Some(geometric) = element.geometric_stiffness(*stress) else {
+            continue;
+        };
+        let dofs = element.dofs();
+        let local = dofs.len();
+        debug_assert_eq!(
+            geometric.len(),
+            local * local,
+            "an element reports a square geometric stiffness"
+        );
+        let mapped: Vec<Vec<(usize, Real)>> = dofs.iter().map(|&dof| set.expansion(dof)).collect();
+        for (row, row_targets) in mapped.iter().enumerate() {
+            for (column, column_targets) in mapped.iter().enumerate() {
+                let value = geometric[row * local + column];
+                if value == 0.0 {
+                    continue;
+                }
+                for &(row_equation, row_weight) in row_targets {
+                    for &(column_equation, column_weight) in column_targets {
+                        if row_equation <= column_equation {
+                            matrix.matrix.add_symmetric(
+                                row_equation,
+                                column_equation,
+                                value * row_weight * column_weight,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Why the reduced system could not be solved.
