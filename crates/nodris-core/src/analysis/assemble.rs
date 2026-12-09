@@ -910,6 +910,75 @@ pub fn add_geometric(matrix: &mut StiffnessMatrix, set: &ElementSet, stresses: &
     }
 }
 
+/// What an analysis had to do to the model to solve it.
+///
+/// The numbers a solve produces are only half the answer: how many equations
+/// were actually solved, how many degrees of freedom were removed and why, and
+/// how wide the band turned out all describe the run. Producing them here keeps
+/// a panel from reconstructing them from the model and guessing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SolveStats {
+    equations: usize,
+    deactivated: usize,
+    tied: usize,
+    bandwidth: usize,
+    stored: usize,
+    elapsed: std::time::Duration,
+}
+
+impl SolveStats {
+    /// Reads the numbering and the matrix shape out of an assembled set.
+    pub fn of(set: &ElementSet) -> Self {
+        let bandwidth = bandwidth_of(set);
+        let equations = set.equations().equation_count();
+        Self {
+            equations,
+            deactivated: set.deactivated(),
+            tied: set.ties().len(),
+            bandwidth,
+            // A banded row stores at most its bandwidth, less near the edges.
+            stored: equations * bandwidth,
+            elapsed: std::time::Duration::ZERO,
+        }
+    }
+
+    /// Records how long the solve took.
+    pub fn with_elapsed(mut self, elapsed: std::time::Duration) -> Self {
+        self.elapsed = elapsed;
+        self
+    }
+
+    /// Equations the solver actually had to solve.
+    pub fn equations(&self) -> usize {
+        self.equations
+    }
+
+    /// Degrees of freedom removed because nothing resisted them.
+    pub fn deactivated(&self) -> usize {
+        self.deactivated
+    }
+
+    /// Degrees of freedom carried by a tie instead of an equation.
+    pub fn tied(&self) -> usize {
+        self.tied
+    }
+
+    /// Half-bandwidth of the matrix, in equations.
+    pub fn bandwidth(&self) -> usize {
+        self.bandwidth
+    }
+
+    /// Coefficients the band stores.
+    pub fn stored(&self) -> usize {
+        self.stored
+    }
+
+    /// How long the solve took, when it was measured.
+    pub fn elapsed(&self) -> std::time::Duration {
+        self.elapsed
+    }
+}
+
 /// The geometric stiffness of an initial-stress state, on its own.
 ///
 /// Buckling forms its eigenvalue problem from this matrix, so it is built empty

@@ -21,6 +21,7 @@
 
 mod assemble;
 mod buckling;
+mod diagnostic;
 mod envelope;
 mod loads;
 mod modal;
@@ -30,11 +31,12 @@ mod report;
 pub use assemble::{
     add_geometric, assemble_geometric, assemble_stiffness, bandwidth_of, internal_forces,
     reactions, solve, BuildError, ElementInstance, ElementSet, EquationMap, SolveFailure,
-    StiffnessMatrix, TieKind, TieRows,
+    SolveStats, StiffnessMatrix, TieKind, TieRows,
 };
 pub use buckling::{
     analyze_buckling, BucklingError, BucklingMode, BucklingOptions, BucklingReport,
 };
+pub use diagnostic::{classify, Diagnostic, DiagnosticClass, DiagnosticSeverity};
 pub use envelope::{governing, EnvelopePolicy, ResultComponent};
 pub use loads::{LoadError, LoadPlan};
 pub use modal::{natural_modes, ModalError, Mode};

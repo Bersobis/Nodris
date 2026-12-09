@@ -14,7 +14,8 @@
 //! [`Element::end_forces`]: crate::element::Element::end_forces
 
 use crate::analysis::{
-    assemble_stiffness, reactions, solve, BuildError, ElementSet, LoadError, LoadPlan, SolveFailure,
+    assemble_stiffness, classify, reactions, solve, BuildError, Diagnostic, ElementSet, LoadError,
+    LoadPlan, SolveFailure, SolveStats,
 };
 use crate::element::{ShellForces, DOF_PER_NODE};
 use crate::math::{Real, Vec3};
@@ -79,6 +80,8 @@ pub struct AnalysisReport {
     nodes: Vec<NodeResult>,
     members: Vec<MemberResult>,
     shells: Vec<ShellResult>,
+    stats: SolveStats,
+    diagnostics: Vec<Diagnostic>,
 }
 
 impl AnalysisReport {
@@ -90,8 +93,10 @@ impl AnalysisReport {
         let load = plan
             .right_hand_side(model, &set)
             .map_err(ReportError::Load)?;
+        let started = std::time::Instant::now();
         let displacement =
             solve(&set, assemble_stiffness(&set), &load).map_err(ReportError::Solve)?;
+        let elapsed = started.elapsed();
         let reaction = reactions(&set, &displacement, &load).map_err(ReportError::Solve)?;
 
         let mut nodes = Vec::with_capacity(model.nodes().len());
@@ -145,12 +150,26 @@ impl AnalysisReport {
             }
         }
 
+        let stats = SolveStats::of(&set).with_elapsed(elapsed);
+        let diagnostics = classify(model, &stats);
         Ok(Self {
             combination,
             nodes,
             members,
             shells,
+            stats,
+            diagnostics,
         })
+    }
+
+    /// What the solve had to do: equations, removals, bandwidth and timing.
+    pub fn stats(&self) -> SolveStats {
+        self.stats
+    }
+
+    /// Model diagnostics and solver warnings, in one list with their class.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
     }
 
     /// The combination these results belong to.
@@ -187,6 +206,7 @@ impl AnalysisReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::DiagnosticClass;
     use crate::model::{
         Combination, ElementKind, Load, LoadCase, LoadCaseId, Material, MaterialId, Member,
         NodalLoad, Node, Section, SectionId, Support, SupportDefinition, SupportDefinitionId,
@@ -302,6 +322,75 @@ mod tests {
             member.end_forces
         );
         assert!(report.shells().is_empty());
+    }
+
+    #[test]
+    fn a_truss_reports_its_deactivated_rotations() {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, x) in [(1, 0.0), (2, 2.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, 0.0, 0.0))
+                .unwrap();
+        }
+        model
+            .add_member(Member::new(
+                MemberId::new(3),
+                NodeId::new(1),
+                NodeId::new(2),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Truss,
+            ))
+            .unwrap();
+        model
+            .add_load_case(LoadCase::new(LoadCaseId::new(4), "LC"))
+            .unwrap();
+        model
+            .add_load(Load::Nodal {
+                case: LoadCaseId::new(4),
+                load: NodalLoad::new(NodeId::new(2), [1.0, 0.0, 0.0], [0.0; 3]),
+            })
+            .unwrap();
+        model
+            .add_combination(Combination::new(
+                CombinationId::new(5),
+                "ULS",
+                vec![(LoadCaseId::new(4), 1.0)],
+            ))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(6),
+                "FIXED",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        model
+            .add_support(Support::new(NodeId::new(1), SupportDefinitionId::new(6)))
+            .unwrap();
+        model.apply_supports().unwrap();
+
+        let report =
+            AnalysisReport::assemble(&model, CombinationId::new(5)).expect("a valid truss");
+        // The bar carries axial force only, so the five other degrees of
+        // freedom at its free node carry no stiffness.
+        assert_eq!(report.stats().deactivated(), 5);
+        assert_eq!(report.stats().equations(), 1);
+        assert!(report.stats().bandwidth() >= 1);
+        assert!(report.stats().stored() >= 1);
+
+        // Both classes are present: the truss is a model fact, the removals a
+        // fact about the run.
+        assert!(report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.class() == DiagnosticClass::Model));
+        assert!(report.diagnostics().iter().any(|diagnostic| {
+            diagnostic.class() == DiagnosticClass::Solver
+                && diagnostic.message().contains("carried no stiffness")
+        }));
     }
 
     #[test]
