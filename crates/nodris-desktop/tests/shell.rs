@@ -1,50 +1,54 @@
 //! The shell's vocabulary, checked without a display.
 //!
 //! Opening a window needs a desktop, so what a build machine can check is that
-//! the binary starts, carries the menu the plan names, and exits cleanly. The
-//! window itself is verified by running it.
+//! the binary starts, carries the words the header shows, and exits cleanly.
+//! The window itself is checked by running it.
 
 use std::process::Command;
 
-fn shell() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_nodris-desktop"))
+fn headless() -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_nodris-desktop"))
+        .arg("--headless")
+        .output()
+        .expect("the binary runs");
+    assert_eq!(output.status.code(), Some(0));
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 #[test]
 fn the_shell_starts_and_exits_cleanly() {
-    let output = shell().arg("--headless").output().expect("the binary runs");
+    let output = Command::new(env!("CARGO_BIN_EXE_nodris-desktop"))
+        .arg("--headless")
+        .output()
+        .expect("the binary runs");
     assert_eq!(output.status.code(), Some(0));
 }
 
 #[test]
-fn the_menu_is_the_one_the_plan_names() {
-    let output = shell().arg("--headless").output().expect("the binary runs");
-    let text = String::from_utf8_lossy(&output.stdout);
-    for item in ["File", "Edit", "View", "Options", "Standards", "Help"] {
-        assert!(text.contains(item), "{item} missing from {text}");
-    }
-    // And in the order a reader expects.
-    let file = text.find("File").expect("File");
-    let help = text.find("Help").expect("Help");
-    assert!(file < help, "{text}");
+fn the_header_names_its_modes_in_reader_order() {
+    let text = headless();
+    let tabs = text
+        .lines()
+        .find(|line| line.starts_with("tabs: "))
+        .expect("a tabs line");
+    assert_eq!(
+        tabs,
+        "tabs: File, Geometry, Loads, Analysis, Design, View"
+    );
 }
 
 #[test]
-fn the_window_has_a_title_and_says_what_it_is_waiting_for() {
-    let output = shell().arg("--headless").output().expect("the binary runs");
-    let text = String::from_utf8_lossy(&output.stdout);
+fn the_window_says_what_it_is_waiting_for() {
+    let text = headless();
     assert!(text.contains("title: Nodris"), "{text}");
-    assert!(text.contains("No model loaded"), "{text}");
+    assert!(text.contains("body: No model loaded"), "{text}");
+    assert!(text.contains("model: no model"), "{text}");
 }
 
 #[test]
 fn the_ribbon_names_its_tabs_and_the_rail_its_commands() {
-    let output = shell().arg("--headless").output().expect("the binary runs");
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = headless();
 
-    for tab in ["File", "Geometry", "Loads", "Analysis", "Design", "View"] {
-        assert!(text.contains(tab), "{tab} missing from {text}");
-    }
     let tabs_line = text
         .lines()
         .find(|line| line.starts_with("tabs: "))
@@ -62,14 +66,23 @@ fn the_ribbon_names_its_tabs_and_the_rail_its_commands() {
 }
 
 #[test]
+fn solve_says_the_solver_is_not_connected() {
+    // The build measures no solve time, so the window must not claim one.
+    let text = headless();
+    assert!(
+        text.contains("note: The solver is not connected to this window yet"),
+        "{text}"
+    );
+}
+
+#[test]
 fn the_shell_keeps_its_vocabulary_in_one_place() {
     // Every word the window shows comes from the shell's constants, so the
     // headless output and the window cannot disagree.
-    let output = shell().arg("--headless").output().expect("the binary runs");
-    let text = String::from_utf8_lossy(&output.stdout);
-    let counts = ["title: ", "menu: ", "tabs: ", "rail: ", "body: "]
+    let text = headless();
+    let counts = ["title: ", "model: ", "tabs: ", "rail: ", "body: ", "note: "]
         .iter()
         .filter(|prefix| text.lines().any(|line| line.starts_with(**prefix)))
         .count();
-    assert_eq!(counts, 5, "{text}");
+    assert_eq!(counts, 6, "{text}");
 }

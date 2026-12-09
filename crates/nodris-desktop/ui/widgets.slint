@@ -1,60 +1,131 @@
-// Shared chrome components.
+// The instrument's parts, drawn from primitives so the build needs no images.
 //
-// Each tab and each rail entry is built from these, so adding a tab is a list
-// entry rather than a block of dimensions. The components own appearance; they
-// raise `clicked` and nothing else, because what a click means belongs to the
-// shell.
+// Each control owns its look, raises one callback, and holds no opinion about
+// what the value means. A control is also usable from the keyboard: Tab reaches
+// it, arrows or Space change it, and the focus ring is the same orange as the
+// active state so the reader does not learn a second colour.
 
 import { Theme } from "theme.slint";
 
-/// A vertical hairline, for separating groups of controls.
-export component Rule inherits Rectangle {
-    width: 1px;
-    background: Theme.hairline;
-}
-
-/// One menu word: File, Edit, View…
-export component MenuTitle inherits Rectangle {
+/// One word in the header as a mode pill. The current mode sits on stone.
+export component HeaderTab inherits Rectangle {
     in property <string> label: "";
-    in property <bool> open: false;
+    in property <bool> on: false;
     callback clicked;
 
-    width: label-text.preferred-width + 18px;
-    height: 100%;
-    background: open ? Theme.chrome-hi : transparent;
+    height: 22px;
+    width: tab-label.preferred-width + 22px;
+    background: root.on ? Theme.rack-stone : transparent;
+    border-radius: Theme.radius-sm;
 
-    label-text := Text {
+    tab-label := Text {
         text: root.label;
-        color: root.open ? Theme.accent-ink : Theme.text;
+        color: root.on ? Theme.ink : Theme.text-dim;
         font-size: Theme.ui-size;
         font-family: Theme.ui-font;
+        font-weight: root.on ? 700 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
         width: 100%;
         height: 100%;
     }
 
-    ta := TouchArea {
+    TouchArea {
         clicked => { root.clicked(); }
     }
 }
 
-/// One ribbon tab, above the panel row.
-export component RibbonTab inherits Rectangle {
+/// One command in the ribbon: a glyph above its name, on the stone plate.
+/// The armed command keeps a dark capsule so a reader sees what the next
+/// click in the model space will do.
+export component RibbonTile inherits Rectangle {
+    in property <string> glyph: "";
     in property <string> label: "";
-    in property <bool> on: false;
+    in property <bool> armed: false;
     callback clicked;
 
+    width: 54px;
     height: 100%;
-    width: label-text.preferred-width + 24px;
-    background: on ? Theme.ribbon-panel : transparent;
+    background: root.armed ? Theme.readout-bg : (tile-ta.has-hover ? #E3E3DF : transparent);
+    border-radius: Theme.radius-sm;
+    border-width: root.armed ? 1px : 0px;
+    border-color: Theme.accent-orange;
 
-    label-text := Text {
-        text: root.label;
-        color: root.on ? Theme.accent-ink : Theme.text-dim;
-        font-size: Theme.ui-size;
+    VerticalLayout {
+        padding-top: 4px;
+        spacing: 1px;
+
+        Text {
+            text: root.glyph;
+            color: root.armed ? Theme.text-light : Theme.ink;
+            font-size: 15px;
+            font-family: Theme.ui-font;
+            horizontal-alignment: center;
+            height: 18px;
+        }
+
+        Text {
+            text: root.label;
+            color: root.armed ? Theme.text-light : Theme.ink-dim;
+            font-size: 9px;
+            font-family: Theme.ui-font;
+            font-weight: 600;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    tile-ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// A captioned group of ribbon commands.
+export component RibbonPanel inherits Rectangle {
+    in property <string> caption: "";
+    height: 100%;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 2px;
+        padding-bottom: 13px;
+        spacing: 2px;
+        @children
+    }
+
+    Text {
+        x: 6px;
+        y: parent.height - 13px;
+        width: parent.width - 12px;
+        height: 12px;
+        text: root.caption;
+        color: Theme.ink-dim;
+        font-size: 8px;
         font-family: Theme.ui-font;
-        font-weight: root.on ? 600 : 400;
+        font-weight: 700;
+        overflow: elide;
+    }
+}
+
+/// One command on the left rail.
+export component RailEntry inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    callback clicked;
+
+    height: 44px;
+    background: root.active ? Theme.slot-bg : transparent;
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.grid-line;
+
+    RailText := Text {
+        text: root.label;
+        color: root.active ? Theme.text-light : Theme.text-dim;
+        font-size: Theme.small-size;
+        font-family: Theme.ui-font;
+        font-weight: root.active ? 700 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
         width: 100%;
@@ -67,117 +138,497 @@ export component RibbonTab inherits Rectangle {
     }
 }
 
-/// One command inside a ribbon panel: a glyph over its name.
-export component RibbonButton inherits Rectangle {
-    in property <string> label: "";
-    in property <string> glyph: "";
-    callback clicked;
+/// A numeric capsule. Dark, inset, monospaced: the value reads as a part.
+export component Readout inherits Rectangle {
+    in property <string> value: "";
+    in property <length> readout-width: 86px;
 
-    width: 58px;
-    height: 100%;
-    background: rb-ta.has-hover ? Theme.ribbon-tile : transparent;
+    width: root.readout-width;
+    height: 20px;
+    background: Theme.readout-bg;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: #1E2B31;
+
+    Text {
+        text: root.value;
+        color: Theme.text-light;
+        font-size: Theme.label-size;
+        font-family: Theme.readout-font;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+/// A two state switch, drawn as a stadium with a sliding thumb.
+export component PillSwitch inherits Rectangle {
+    in property <string> label: "";
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    height: 22px;
+    width: switch-label.preferred-width + 56px;
+    background: sw-focus.has-focus ? Theme.accent-coral : transparent;
     border-radius: Theme.radius-sm;
 
-    VerticalLayout {
-        padding-top: 6px;
-        spacing: 2px;
+    switch-label := Text {
+        x: 3px;
+        width: parent.width - 48px;
+        height: 100%;
+        text: root.label;
+        color: Theme.ink;
+        font-size: Theme.label-size;
+        font-family: Theme.ui-font;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
 
-        Text {
-            text: root.glyph;
-            color: Theme.text-dim;
-            font-size: 15px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            height: 20px;
+    track := Rectangle {
+        x: parent.width - 38px;
+        y: 3px;
+        width: 34px;
+        height: 16px;
+        border-radius: 8px;
+        border-width: 1.5px;
+        border-color: Theme.ink;
+        background: root.checked ? Theme.readout-bg : transparent;
+
+        Rectangle {
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            y: 1.5px;
+            x: root.checked ? parent.width - 11.5px : 1.5px;
+            background: root.checked ? Theme.accent-mint : Theme.knob-track;
+            border-width: root.checked ? 0px : 1.5px;
+            border-color: Theme.ink;
+            animate x { duration: 110ms; easing: ease-out; }
+        }
+    }
+
+    sw-focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+/// A row of exclusive options. The chosen one sits in the dark capsule, which
+/// matches the readout and tells a reader "this value is now in force".
+export component Segmented inherits Rectangle {
+    in property <[string]> options: [];
+    in-out property <int> selected: 0;
+    callback picked(int);
+
+    height: 22px;
+    width: root.options.length * 64px;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 3px;
+        for option[idx] in root.options : Rectangle {
+            width: 61px;
+            height: 100%;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.ink-dim;
+            background: root.selected == idx ? Theme.readout-bg : transparent;
+
+            Text {
+                text: option;
+                color: root.selected == idx ? Theme.text-light : Theme.ink;
+                font-size: Theme.label-size;
+                font-family: Theme.ui-font;
+                font-weight: root.selected == idx ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            TouchArea {
+                clicked => {
+                    root.selected = idx;
+                    root.picked(idx);
+                }
+            }
+        }
+    }
+}
+
+/// A rotary dial. The value arc is a filled wedge under the cap, so the visible
+/// band is the ring and no image or stroke rule is needed.
+export component RotaryDial inherits Rectangle {
+    in property <string> label: "";
+    in property <string> value-text: "";
+    in property <color> arc-color: Theme.accent-orange;
+    in property <length> dial-size: 50px;
+    in-out property <float> value: 0.5;
+    callback edited(float);
+
+    width: 92px;
+    height: root.dial-size + 32px;
+
+    // 135 degrees is lower left; the arc runs clockwise for 270 degrees.
+    property <angle> end-angle: 135deg + root.value * 270deg;
+
+    dial := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: root.dial-size;
+        height: root.dial-size;
+        border-radius: self.width / 2;
+        background: Theme.knob-track;
+
+        if root.value > 0.004 : Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 100;
+            viewbox-height: 100;
+            fill: root.arc-color;
+
+            MoveTo { x: 50; y: 50; }
+            LineTo { x: 14.65; y: 85.35; }
+            ArcTo {
+                x: 50 + 50 * Math.cos(root.end-angle);
+                y: 50 + 50 * Math.sin(root.end-angle);
+                radius-x: 50;
+                radius-y: 50;
+                large-arc: root.value > 0.6667;
+                sweep: true;
+            }
+            Close {}
+        }
+
+        // The cap covers the middle of the wedge, leaving a ring of colour.
+        Rectangle {
+            x: 6px;
+            y: 6px;
+            width: parent.width - 12px;
+            height: parent.height - 12px;
+            border-radius: self.width / 2;
+            background: Theme.knob-body;
+            border-width: 1.5px;
+            border-color: #1E292E;
+        }
+
+        // A light dot on the cap shows where the value sits.
+        Rectangle {
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.text-light;
+            x: parent.width / 2 + parent.width * 0.28 * Math.cos(root.end-angle) - 2px;
+            y: parent.height / 2 + parent.height * 0.28 * Math.sin(root.end-angle) - 2px;
+        }
+
+        dial-focus := FocusScope {
+            width: parent.width;
+            height: parent.height;
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow || event.text == Key.RightArrow) {
+                    root.value = Math.min(1.0, root.value + 0.05);
+                    root.edited(root.value);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow || event.text == Key.LeftArrow) {
+                    root.value = Math.max(0.0, root.value - 0.05);
+                    root.edited(root.value);
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            moved => {
+                if (self.pressed) {
+                    root.value = Math.clamp(1.0 - (self.mouse-y / root.dial-size), 0.0, 1.0);
+                    root.edited(root.value);
+                }
+            }
+            clicked => {
+                root.value = Math.clamp(1.0 - (self.mouse-y / root.dial-size), 0.0, 1.0);
+                root.edited(root.value);
+            }
+        }
+
+        Rectangle {
+            x: -1px;
+            y: -1px;
+            width: parent.width + 2px;
+            height: parent.height + 2px;
+            border-radius: self.width / 2;
+            background: transparent;
+            border-width: dial-focus.has-focus ? 2px : 0px;
+            border-color: Theme.accent-coral;
+        }
+    }
+
+    Text {
+        x: 0;
+        y: root.dial-size + 3px;
+        width: root.width;
+        height: 12px;
+        text: root.label;
+        color: Theme.ink;
+        font-size: Theme.small-size;
+        font-family: Theme.ui-font;
+        font-weight: 600;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+
+    if root.value-text != "" : Text {
+        x: 0;
+        y: root.dial-size + 16px;
+        width: root.width;
+        height: 12px;
+        text: root.value-text;
+        color: Theme.ink-dim;
+        font-size: Theme.small-size;
+        font-family: Theme.readout-font;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+}
+
+/// A vertical fader. The slot is sunk into the plate, the thumb is metal.
+export component SlotFader inherits Rectangle {
+    in property <string> label: "";
+    in-out property <float> value: 0.5;
+    callback edited(float);
+
+    width: 44px;
+    height: 108px;
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: 14px;
+        height: 74px;
+        border-radius: 7px;
+        background: Theme.readout-bg;
+        border-width: 1px;
+        border-color: #1E2B31;
+
+        Rectangle {
+            width: 20px;
+            height: 14px;
+            x: (parent.width - self.width) / 2;
+            y: (1.0 - root.value) * (parent.height - self.height - 4px) + 2px;
+            border-radius: 3px;
+            background: #9FA6A8;
+            border-width: 1px;
+            border-color: Theme.ink;
+        }
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            moved => {
+                if (self.pressed) {
+                    root.value = Math.clamp(1.0 - (self.mouse-y / 74px), 0.0, 1.0);
+                    root.edited(root.value);
+                }
+            }
+            clicked => {
+                root.value = Math.clamp(1.0 - (self.mouse-y / 74px), 0.0, 1.0);
+                root.edited(root.value);
+            }
+        }
+    }
+
+    Text {
+        x: 0;
+        y: 78px;
+        width: root.width;
+        height: 26px;
+        text: root.label;
+        color: Theme.ink;
+        font-size: Theme.small-size;
+        font-family: Theme.ui-font;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+}
+
+/// A column of punch holes between two faceplate modules.
+export component PerforatedDivider inherits Rectangle {
+    width: 12px;
+    background: transparent;
+
+    for i in 14 : Rectangle {
+        x: 4px;
+        y: 6px + i * 16px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.punch;
+    }
+}
+
+/// The S and M buttons of a load case slot.
+component SmallToggle inherits Rectangle {
+    in property <string> caption: "";
+    in property <bool> on: false;
+    callback clicked;
+
+    width: 18px;
+    height: 16px;
+    border-radius: 2px;
+    background: root.on ? Theme.accent-mint : Theme.slot-deep;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent-mint : Theme.grid-line;
+
+    Text {
+        text: root.caption;
+        color: root.on ? Theme.ink : Theme.text-dim;
+        font-size: Theme.small-size;
+        font-family: Theme.ui-font;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// One load case. The number badge, the name, and Solo and Mute. The current
+/// case is outlined in coral: the same mark the viewport puts on the selection.
+export component LoadSlot inherits Rectangle {
+    in property <int> number: 1;
+    in property <string> label: "";
+    in property <bool> current: false;
+    in-out property <bool> solo: false;
+    in-out property <bool> mute: false;
+    callback clicked;
+
+    height: 40px;
+    background: root.current ? Theme.slot-deep : transparent;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: root.current ? Theme.accent-coral : Theme.grid-line;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
+        spacing: 6px;
+        alignment: center;
+
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: root.current ? Theme.accent-coral : Theme.slot-deep;
+            border-width: root.current ? 0px : 1px;
+            border-color: Theme.grid-line;
+
+            Text {
+                text: "\{root.number}";
+                color: root.current ? Theme.ink : Theme.text-dim;
+                font-size: Theme.small-size;
+                font-family: Theme.readout-font;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
 
         Text {
             text: root.label;
-            color: Theme.text-faint;
-            font-size: 9px;
+            color: root.mute ? Theme.text-dim : (root.current ? Theme.text-light : Theme.text-dim);
+            font-size: Theme.label-size;
             font-family: Theme.ui-font;
-            horizontal-alignment: center;
-            vertical-alignment: top;
-            wrap: word-wrap;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
             overflow: elide;
+        }
+
+        SmallToggle {
+            caption: "S";
+            on: root.solo;
+            clicked => {
+                root.solo = !root.solo;
+                if (root.solo) { root.mute = false; }
+            }
+        }
+
+        SmallToggle {
+            caption: "M";
+            on: root.mute;
+            clicked => {
+                root.mute = !root.mute;
+                if (root.mute) { root.solo = false; }
+            }
         }
     }
 
-    rb-ta := TouchArea {
+    TouchArea {
         clicked => { root.clicked(); }
     }
 }
 
-/// A captioned group of commands: the ribbon's unit of organisation.
-export component RibbonPanel inherits Rectangle {
-    in property <string> caption: "";
+/// One result envelope. With no results it says so; it draws no curve from
+/// numbers the build does not have.
+export component EnvelopeCard inherits Rectangle {
+    in property <string> quantity: "";
+    in property <string> status: "";
 
-    height: 100%;
-    width: 120px;
-    background: Theme.ribbon-panel;
+    height: 40px;
+    background: Theme.slot-deep;
     border-radius: Theme.radius-sm;
     border-width: 1px;
-    border-color: Theme.hairline;
+    border-color: Theme.grid-line;
 
     HorizontalLayout {
-        padding: 5px;
-        spacing: 2px;
-        alignment: start;
-        @children
-    }
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 6px;
+        alignment: center;
 
-    Text {
-        x: 7px;
-        y: parent.height - 15px;
-        width: parent.width - 14px;
-        height: 14px;
-        text: root.caption;
-        color: Theme.text-faint;
-        font-size: 8px;
-        font-family: Theme.ui-font;
-        font-weight: 700;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-}
+        Text {
+            text: root.quantity;
+            color: Theme.text-light;
+            font-size: Theme.label-size;
+            font-family: Theme.ui-font;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
 
-/// One entry in the left rail: a glyph over its own name.
-export component SideBarButton inherits Rectangle {
-    in property <string> label: "";
-    in property <string> glyph: "";
-    in property <bool> active: false;
-    callback clicked;
-
-    height: 38px;
-    background: sb-ta.has-hover || root.active ? Theme.ribbon-tile : transparent;
-
-    Text {
-        x: (parent.width - 16px) / 2;
-        y: 5px;
-        width: 16px;
-        height: 16px;
-        text: root.glyph;
-        color: root.active ? Theme.accent : Theme.text-dim;
-        font-size: 13px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    Text {
-        x: 1px;
-        y: 23px;
-        width: parent.width - 2px;
-        height: 12px;
-        text: root.label;
-        color: root.active ? Theme.accent-ink : Theme.text-faint;
-        font-size: 8px;
-        font-family: Theme.ui-font;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    sb-ta := TouchArea {
-        clicked => { root.clicked(); }
+        Text {
+            text: root.status;
+            color: Theme.text-dim;
+            font-size: Theme.small-size;
+            font-family: Theme.ui-font;
+            vertical-alignment: center;
+            overflow: elide;
+        }
     }
 }

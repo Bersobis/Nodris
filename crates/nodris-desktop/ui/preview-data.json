@@ -1,0 +1,8 @@
+{
+  "title-text": "Nodris",
+  "model-name": "no model",
+  "empty-text": "No model loaded",
+  "note-text": "",
+  "tabs": ["File", "Geometry", "Loads", "Analysis", "Design", "View"],
+  "rail": ["Model", "Loads", "Run", "Checks", "View"]
+}

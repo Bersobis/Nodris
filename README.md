@@ -32,6 +32,27 @@ cargo test --workspace
 The compiler version is pinned in `rust-toolchain.toml`. The kernel uses no
 external crates and the IO crate uses `serde_json` to parse documents.
 
+## Previewing the desktop UI
+
+The window is Slint only, so it opens without a Rust build. Install the viewer
+once:
+
+```
+cargo install slint-viewer --locked
+```
+
+Then run one of these:
+
+```
+bash scripts/preview-ui.sh          # a window that reloads on every save
+bash scripts/preview-ui.sh shot     # write target/ui-preview.png and exit
+bash scripts/preview-ui.sh check    # compile the .slint files only
+```
+
+The viewer compiles the `.slint` files in about a second, so a layout change is
+visible before `cargo build` finishes. The words the window normally receives
+from Rust come from `crates/nodris-desktop/ui/preview-data.json`.
+
 ## Rules
 
 The command line and the viewport depend on `nodris-core`. Nothing in
