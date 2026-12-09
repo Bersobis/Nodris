@@ -138,6 +138,18 @@ A shell has an initial-stress matrix, so it returns `Some` even when the
 resultants are zero (a zero matrix). It integrates the transverse slopes
 against `nx`, `ny` and `nxy`; the drilling rotation carries no term.
 
+The matrices are linearised about the reference state, and that has one
+visible consequence: a rigid **translation** of every node produces no force,
+but a rigid **rotation** does. The frame's consistent axial matrix couples a
+rigid rotation to a transverse force, and the shell and patch integrate a slope
+field that a rigid tilt leaves non-zero. Neither is a defect in the assembly —
+it is what a linearised initial-stress matrix is — but it bounds the method: a
+second-order or buckling analysis is valid while the rotations of the
+equilibrium state stay small, and a rigid-body rotation of the whole model is
+not a null mode of `Kg`. `tests/initial_stress.rs` pins the translation
+invariance and the tension/compression sign, which are the properties the code
+does have.
+
 ## What the contract does not cover
 
 - The shell carries membrane, Mindlin bending and a transverse geometric
