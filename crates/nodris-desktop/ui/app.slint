@@ -4,8 +4,8 @@
 // programs a structural engineer opens every day: a menu bar, a ribbon of
 // modelling and analysis commands, a model browser on the left, one large
 // model view in the middle, a properties pane on the right, and docked tables
-// under the view. The model space is dark blue-grey, so the model is the
-// brightest thing on screen. Blue marks the current tab, row and command.
+// under the view. The skin is the rack instrument: stone faceplates, dark
+// capsule fields, orange for the current item, mint for what the solver owns.
 //
 // Words arrive from Rust so the window speaks the same terms as the model.
 // This file owns geometry, colour and local control state only. A readout
@@ -71,7 +71,7 @@ export component AppWindow inherits Window {
     title: root.title-text;
     width: 1300px;
     height: 940px;
-    background: Theme.ribbon-bg;
+    background: Theme.panel-bg;
 
     VerticalLayout {
         spacing: 0px;
@@ -399,16 +399,10 @@ export component AppWindow inherits Window {
                                 x: 28px;
                                 background: Theme.accent;
                             }
-                            Rectangle {
-                                x: 15px;
-                                y: -14px;
-                                width: 2px;
-                                height: 14px;
-                                background: Theme.run-green;
-                            }
+                                                                Rectangle { x: 15px; y: -14px; width: 2px; height: 14px; background: Theme.run-green; }
 
                             Text { x: 40px; y: -5px; text: "X"; color: Theme.warn; font-size: 9px; font-family: Theme.readout-font; font-weight: 700; }
-                            Text { x: 14px; y: -26px; text: "Z"; color: Theme.run-green; font-size: 9px; font-family: Theme.readout-font; font-weight: 700; }
+                            Text { x: 14px; y: -26px; text: "Z"; color: Theme.text-light; font-size: 9px; font-family: Theme.readout-font; font-weight: 700; }
                             Text { x: 30px; y: -8px; text: "Y"; color: Theme.accent; font-size: 9px; font-family: Theme.readout-font; font-weight: 700; }
                         }
 
@@ -534,7 +528,7 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         spacing: 0px;
 
-                                        PropSection { label: "Results — no analysis yet"; }
+                                        PropSection { label: "Results, no analysis yet"; }
 
                                         ResultRow { label: "Axial force N"; value: "—"; unit: "kN"; }
                                         ResultRow { label: "Shear force V"; value: "—"; unit: "kN"; }

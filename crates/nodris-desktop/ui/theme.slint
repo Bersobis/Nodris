@@ -1,44 +1,44 @@
 // Design tokens for the workbench.
 //
-// The shell follows the CAD layout a structural engineer already knows from
-// Tekla Structural Designer, SCIA Engineer and AxisVM: a menu bar, a ribbon of
-// modelling and analysis commands, a model browser on the left, one large
-// dark model view in the middle, a properties pane on the right, and docked
-// tables under the view. Chrome is light grey, panels are white, and the model
-// space is the dark blue-grey those programs use, so the model stays the
-// brightest thing on screen. Blue marks the current tab, row and command.
-// Nothing here is decorative, and no panel invents a value of its own.
+// The layout is the CAD layout a structural engineer knows from Tekla
+// Structural Designer, SCIA Engineer and AxisVM: a menu bar, a ribbon, a
+// model browser, one large model view, a properties pane, and docked tables.
+// The skin is the rack instrument: warm stone faceplates around dark slate
+// slots, dark capsule fields, orange for the current item and for what the
+// user may change, mint for what the solver owns. Colour carries one meaning
+// each, so a reader learns the code once. Nothing here is decorative, and no
+// panel invents a value of its own.
 
 export global Theme {
-    // Chrome.
-    out property <color> title-bar: #2E3D4E;     // menu bar, dark slate
-    out property <color> title-hover: #3D5268;
-    out property <color> ribbon-bg: #EEF0F2;     // ribbon body
-    out property <color> tab-bar: #DFE5EB;       // ribbon tabs row
-    out property <color> panel-bg: #FFFFFF;      // docked panels
-    out property <color> panel-header: #D9DEE4;  // dock heading bar
-    out property <color> chrome-line: #B9C0C8;   // borders and separators
-    out property <color> field-bg: #F4F6F8;      // property value field
-    out property <color> row-hover: #EDF1F5;
-    out property <color> row-selected: #D6E4F2;
+    // Frame and faceplates.
+    out property <color> title-bar: #273136;     // menu bar, bezel dark
+    out property <color> title-hover: #3A4A51;
+    out property <color> ribbon-bg: #CECECA;     // stone faceplate
+    out property <color> tab-bar: #D5C5B5;       // sand strip
+    out property <color> panel-bg: #CECECA;      // stone faceplate
+    out property <color> panel-header: #D5C5B5;  // sand heading bar
+    out property <color> chrome-line: #9A9E9A;   // borders and separators
+    out property <color> field-bg: #26353B;      // dark capsule field
+    out property <color> row-hover: #E3E3DF;
+    out property <color> row-selected: #26353B;  // dark capsule, as a readout
 
     // Model space.
-    out property <color> viewport-bg: #33475E;   // dark blue-grey, as in SCIA
-    out property <color> viewport-grid: #425A73;
-    out property <color> chip-bg: #2A3C50;       // label inside the view
+    out property <color> viewport-bg: #32474F;   // dark slate model space
+    out property <color> viewport-grid: #465C64;
+    out property <color> chip-bg: #26353B;       // readout capsule in the view
 
     // Accents.
-    out property <color> accent: #1F6FBA;        // current tab, row, command
-    out property <color> accent-dark: #185A96;
-    out property <color> run-green: #2E7D4F;     // run analysis
-    out property <color> warn: #D97A4A;          // a message the user must see
+    out property <color> accent: #F2854B;        // coral, current item
+    out property <color> accent-dark: #E56B38;   // orange, what the user changes
+    out property <color> run-green: #3CC47C;     // mint, what the solver owns
+    out property <color> warn: #F2854B;          // a message the user must see
 
     // Ink.
-    out property <color> ink: #1F2A36;           // on light chrome
-    out property <color> ink-dim: #5A6B7B;       // secondary labels on light
-    out property <color> text-dim-dark: #7A8CA0; // secondary labels on title bar
-    out property <color> text-light: #E8EEF4;    // on the dark
-    out property <color> text-dim: #A9BCCE;      // secondary labels in the view
+    out property <color> ink: #28363C;           // on stone and on sand
+    out property <color> ink-dim: #42525A;       // secondary labels on stone
+    out property <color> text-dim-dark: #A9B8BE; // secondary labels on the bezel
+    out property <color> text-light: #E6ECEF;    // on the dark
+    out property <color> text-dim: #A9B8BE;      // secondary labels in the view
 
     // Metrics.
     out property <length> menu-height: 30px;
@@ -51,7 +51,8 @@ export global Theme {
     out property <length> right-width: 264px;
     out property <length> radius-sm: 3px;
 
-    // Type. Segoe UI for words; Consolas for numbers and table values.
+    // Type. Segoe UI for words; Consolas for numbers, so a value keeps its
+    // digit width while it changes.
     out property <string> ui-font: "Segoe UI";
     out property <string> readout-font: "Consolas";
     out property <length> ui-size: 11px;
