@@ -27,7 +27,7 @@ A model goes through six steps before a person sees a number:
    equation map   one number per free degree of freedom
         |
         v
-    assembly      one banded stiffness matrix and one load vector
+    assembly      one sparse stiffness matrix and one load vector
         |
         v
      solve        displacements, then element forces and reactions
@@ -89,7 +89,7 @@ in which a reader should meet them, because each one uses the ones above it.
 
 | Module | Owns | Main types and functions |
 |---|---|---|
-| `math` | vectors, matrices, banded storage, index renumbering, tolerances | `Vec3`, `Mat3`, `BandedMatrix`, `Factored`, `renumber`, `Real`, `SolveError` |
+| `math` | vectors, matrices, sparse and banded storage, index renumbering, tolerances | `Vec3`, `Mat3`, `SparseMatrix`, `SparseLdlt`, `BandedMatrix`, `Factored`, `renumber`, `Real`, `SolveError` |
 | `units` | the one boundary between table units and analysis units | `MM`, `KN`, `MPA`, `MPA_TO_KN_M2` |
 | `model` | the entities a user enters, with typed ids, and their validation | `Model`, `ModelIndex`, `Node`, `Member`, `Area`, `Section`, `Material`, `Support`, `LoadCase`, `Combination`, `ModelError` |
 | `element` | the formulation contract and four formulations | `Element`, `FrameElement`, `TrussElement`, `ShellElement`, `IgaPatchElement`, `node_dofs`, `InitialStress`, `ShellForces` |

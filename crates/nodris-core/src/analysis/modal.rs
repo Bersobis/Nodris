@@ -12,7 +12,7 @@
 //! between modes and between models.
 
 use crate::analysis::{assemble_stiffness, BuildError, ElementSet, SolveFailure};
-use crate::math::{Real, SolveError};
+use crate::math::{Real, SolveError, SparseMatrix};
 use crate::model::Model;
 
 /// How many inverse iterations a mode may take before it is called unconverged.
@@ -182,7 +182,7 @@ pub fn natural_modes(model: &Model, count: usize) -> Result<Vec<Mode>, ModalErro
 }
 
 /// `xᵀKx / xᵀMx` for a mass-normalised `x`.
-fn rayleigh(stiffness: &crate::math::BandedMatrix, x: &[Real], mass: &[Real]) -> Real {
+fn rayleigh(stiffness: &SparseMatrix, x: &[Real], mass: &[Real]) -> Real {
     let stiffness_x = stiffness.mul_vec(x);
     let numerator: Real = x.iter().zip(&stiffness_x).map(|(a, b)| a * b).sum();
     let denominator: Real = x.iter().zip(mass).map(|(a, m)| a * a * m).sum();

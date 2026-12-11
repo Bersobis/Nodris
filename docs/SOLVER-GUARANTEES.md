@@ -68,6 +68,15 @@ with the solution and guarantees:
 A successful solve therefore returns finite values whose backward residual is
 within the named threshold. A non-finite load cannot put NaNs into a result.
 
+### Sparse path
+
+[`SparseMatrix`](../crates/nodris-core/src/math/sparse.rs) stores one entry
+per written symmetric pair and factors by full-row elimination in a
+minimum-degree numbering. It keeps the same input contract and the same
+typed failures as the banded path, with the equation in the original
+numbering. `SparseLdlt::stored` counts factor entries excluding the diagonal,
+so a wide band compares against a small number, not against zero entries.
+
 ### Verification evidence
 
 The guarantees above are exercised by the unit tests in
@@ -98,9 +107,11 @@ The guarantees above are exercised by the unit tests in
 - No condition estimate. An ill-conditioned but SPD matrix can pass the
   pivot and residual checks while still returning a solution with large forward
   error. The solver does not quantify that risk.
-- No general sparse support. The matrix must fit the fixed half-bandwidth
-  given at construction. Entries outside it are errors, not implicit zeros to
-  be discovered later.
+- Banded storage needs a fixed half-bandwidth given at construction.
+  Entries outside it are errors, not implicit zeros to be discovered later.
+  The sparse path in `math/sparse.rs` stores only written entries and has no
+  band limit; `solve` picks the banded path for small systems and the sparse
+  path above that, and `SolveStats` names the solver and the factor count.
 - No unsymmetric or complex systems. Storage and factorisation assume real
   symmetric coefficients.
 - No model semantics. The solver knows nothing about nodes, elements,

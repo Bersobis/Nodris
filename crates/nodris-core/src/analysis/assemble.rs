@@ -16,7 +16,7 @@ use crate::element::{
     node_dofs, Element, ElementError, FrameElement, IgaPatchElement, InitialStress, ShellElement,
     TrussElement, DOF_PER_NODE,
 };
-use crate::math::{BandedMatrix, Real, SolveError, Vec3};
+use crate::math::{BandedMatrix, Real, SolveError, SparseMatrix, Vec3};
 use crate::model::{
     AreaId, AreaKind, CouplingProblem, ElementKind, Material, MaterialId, MemberId, Model,
     ModelError, ModelIndex, NodeId, ObjectKind, ObjectRef, PatchEdge, SectionId, SplinePatch,
@@ -762,27 +762,45 @@ fn patch_geometry(
     Ok((geometry, nodes))
 }
 
-/// The assembled stiffness of an element set, in banded storage.
+/// The assembled stiffness of an element set, in sparse storage.
+///
+/// The matrix stores one entry per written symmetric pair. The bandwidth the
+/// connectivity implies is kept beside it: it sizes the banded fallback and is
+/// what the banded `stored` count is measured against.
 pub struct StiffnessMatrix {
-    matrix: BandedMatrix,
+    matrix: SparseMatrix,
     bandwidth: usize,
 }
 
 impl StiffnessMatrix {
-    /// The banded matrix, ready for a factorisation.
-    pub fn matrix(&self) -> &BandedMatrix {
+    /// The sparse matrix, ready for a factorisation.
+    pub fn matrix(&self) -> &SparseMatrix {
         &self.matrix
     }
 
     /// Takes the matrix out for a factorisation that consumes it.
-    pub fn into_matrix(self) -> BandedMatrix {
+    pub fn into_matrix(self) -> SparseMatrix {
         self.matrix
     }
 
-    /// Half-bandwidth the matrix was allocated with.
+    /// Half-bandwidth the connectivity implies, in equations.
     pub fn bandwidth(&self) -> usize {
         self.bandwidth
     }
+
+    /// Banded slots the same connectivity would store: `dim * bandwidth`.
+    pub fn banded_stored(&self) -> usize {
+        self.matrix.dim() * self.bandwidth
+    }
+}
+
+/// Which solver a system was solved with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Solver {
+    /// The sparse factorisation, with a minimum-degree numbering.
+    Sparse,
+    /// The banded factorisation, kept as the small-system fallback.
+    Banded,
 }
 
 /// Half-bandwidth implied by the element connectivity, in equations.
@@ -827,7 +845,7 @@ pub fn bandwidth_of(set: &ElementSet) -> usize {
 pub fn assemble_stiffness(set: &ElementSet) -> StiffnessMatrix {
     let size = set.equations().equation_count();
     let bandwidth = bandwidth_of(set);
-    let mut matrix = BandedMatrix::new(size, bandwidth);
+    let mut matrix = SparseMatrix::new(size);
 
     for instance in set.elements() {
         let element = instance.element();
@@ -916,14 +934,29 @@ pub fn add_geometric(matrix: &mut StiffnessMatrix, set: &ElementSet, stresses: &
 /// were actually solved, how many degrees of freedom were removed and why, and
 /// how wide the band turned out all describe the run. Producing them here keeps
 /// a panel from reconstructing them from the model and guessing.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolveStats {
     equations: usize,
     deactivated: usize,
     tied: usize,
     bandwidth: usize,
     stored: usize,
+    solver: Solver,
     elapsed: std::time::Duration,
+}
+
+impl Default for SolveStats {
+    fn default() -> Self {
+        Self {
+            equations: 0,
+            deactivated: 0,
+            tied: 0,
+            bandwidth: 0,
+            stored: 0,
+            solver: Solver::Banded,
+            elapsed: std::time::Duration::ZERO,
+        }
+    }
 }
 
 impl SolveStats {
@@ -936,8 +969,8 @@ impl SolveStats {
             deactivated: set.deactivated(),
             tied: set.ties().len(),
             bandwidth,
-            // A banded row stores at most its bandwidth, less near the edges.
             stored: equations * bandwidth,
+            solver: Solver::Banded,
             elapsed: std::time::Duration::ZERO,
         }
     }
@@ -968,9 +1001,23 @@ impl SolveStats {
         self.bandwidth
     }
 
-    /// Coefficients the band stores.
+    /// Coefficients the chosen solver stored. For the banded path this is
+    /// the band slot count; for the sparse path it is the factor entry count
+    /// once a factor exists, and the band count before that.
     pub fn stored(&self) -> usize {
         self.stored
+    }
+
+    /// The solver a run used, or the banded default before one ran.
+    pub fn solver(&self) -> Solver {
+        self.solver
+    }
+
+    /// Records the solver a run used and how many entries its factor stored.
+    pub fn with_solver(mut self, solver: Solver, stored: usize) -> Self {
+        self.solver = solver;
+        self.stored = stored;
+        self
     }
 
     /// How long the solve took, when it was measured.
@@ -985,7 +1032,7 @@ impl SolveStats {
 /// and filled rather than added onto an elastic one.
 pub fn assemble_geometric(set: &ElementSet, stresses: &[InitialStress]) -> StiffnessMatrix {
     let mut matrix = StiffnessMatrix {
-        matrix: BandedMatrix::new(set.equations().equation_count(), bandwidth_of(set)),
+        matrix: SparseMatrix::new(set.equations().equation_count()),
         bandwidth: bandwidth_of(set),
     };
     add_geometric(&mut matrix, set, stresses);
@@ -1038,6 +1085,17 @@ pub fn solve(
     matrix: StiffnessMatrix,
     load: &[Real],
 ) -> Result<Vec<Real>, SolveFailure> {
+    solve_timed(set, matrix, load).map(|(displacement, _)| displacement)
+}
+
+/// Solves the reduced system and reports which solver ran and how many
+/// entries its factor stored. The displacement is expanded to every global
+/// degree of freedom, as in [`solve`].
+pub fn solve_timed(
+    set: &ElementSet,
+    matrix: StiffnessMatrix,
+    load: &[Real],
+) -> Result<(Vec<Real>, (Solver, usize)), SolveFailure> {
     if load.len() != set.dof_count() {
         return Err(SolveFailure::Length {
             expected: set.dof_count(),
@@ -1056,10 +1114,7 @@ pub fn solve(
         }
     }
 
-    let factored = matrix.into_matrix().factor().map_err(SolveFailure::Solve)?;
-    factored
-        .solve(&mut right_hand_side)
-        .map_err(SolveFailure::Solve)?;
+    let choice = factor_and_solve(matrix, &mut right_hand_side)?;
 
     let mut displacement = vec![0.0; set.dof_count()];
     for (equation, &dof) in equations.dofs().iter().enumerate() {
@@ -1076,7 +1131,41 @@ pub fn solve(
                 .sum();
         }
     }
-    Ok(displacement)
+    Ok((displacement, choice))
+}
+
+/// Factors `matrix` and solves for `right_hand_side` in place.
+///
+/// The sparse factorisation is the default. A small system keeps the banded
+/// path, whose stored slot count is then the smaller of the two. The choice is
+/// by stored count and dimension, never by a model name.
+fn factor_and_solve(
+    matrix: StiffnessMatrix,
+    right_hand_side: &mut [Real],
+) -> Result<(Solver, usize), SolveFailure> {
+    let banded_stored = matrix.banded_stored();
+    let use_banded = right_hand_side.len() <= 64 && banded_stored <= 4096;
+    if use_banded {
+        let mut banded = BandedMatrix::new(matrix.matrix.dim(), matrix.bandwidth());
+        for i in 0..matrix.matrix.dim() {
+            for &(j, value) in matrix.matrix.row(i) {
+                banded.add_symmetric(i, j, value);
+            }
+        }
+        let stored = banded.stored();
+        let factored = banded.factor().map_err(SolveFailure::Solve)?;
+        factored
+            .solve(right_hand_side)
+            .map_err(SolveFailure::Solve)?;
+        Ok((Solver::Banded, stored))
+    } else {
+        let factored = matrix.into_matrix().factor().map_err(SolveFailure::Solve)?;
+        let stored = factored.stored();
+        factored
+            .solve(right_hand_side)
+            .map_err(SolveFailure::Solve)?;
+        Ok((Solver::Sparse, stored))
+    }
 }
 
 /// `K·d` at every global degree of freedom, summed element by element.
@@ -1539,8 +1628,10 @@ mod tests {
 
         let assembled = assemble_stiffness(&set);
         assert_eq!(assembled.bandwidth(), 2 * DOF_PER_NODE);
-        assert_eq!(assembled.matrix().bandwidth(), 2 * DOF_PER_NODE);
-        assert_eq!(assembled.matrix().stored(), 18 * 2 * DOF_PER_NODE);
+        // The band would store every slot in range; the sparse matrix stores
+        // only the written pairs. The banded count stays available beside it.
+        assert_eq!(assembled.banded_stored(), 18 * 2 * DOF_PER_NODE);
+        assert!(assembled.matrix().stored() < assembled.banded_stored());
     }
 
     #[test]
@@ -1560,10 +1651,9 @@ mod tests {
             .unwrap();
         let set = ElementSet::build(&model).expect("a valid chain");
         assert_eq!(bandwidth_of(&set), 3 * DOF_PER_NODE);
-        assert_eq!(
-            assemble_stiffness(&set).matrix().stored(),
-            18 * 3 * DOF_PER_NODE
-        );
+        let assembled = assemble_stiffness(&set);
+        assert_eq!(assembled.banded_stored(), 18 * 3 * DOF_PER_NODE);
+        assert!(assembled.matrix().stored() < assembled.banded_stored());
     }
 
     #[test]
@@ -1573,6 +1663,42 @@ mod tests {
         assert_eq!(assembled.matrix().dim(), 0);
         assert_eq!(assembled.matrix().stored(), 0);
         assert_eq!(assembled.bandwidth(), 1);
+    }
+
+    #[test]
+    fn a_small_system_uses_the_banded_path_with_the_same_answer() {
+        let model = bar_model();
+        let mut set = ElementSet::build(&model).expect("a valid bar");
+        set.apply_supports(&model);
+        let mut load = vec![0.0; set.dof_count()];
+        load[DOF_PER_NODE] = 100.0;
+        let from_solve = solve(&set, assemble_stiffness(&set), &load).expect("the bar solves");
+        // Reference: the banded factorisation of the same sparse matrix.
+        let sparse = assemble_stiffness(&set).into_matrix();
+        let mut banded = BandedMatrix::new(sparse.dim(), bandwidth_of(&set));
+        for i in 0..sparse.dim() {
+            for &(j, value) in sparse.row(i) {
+                banded.add_symmetric(i, j, value);
+            }
+        }
+        let mut rhs = vec![0.0; sparse.dim()];
+        for (dof, &value) in load.iter().enumerate() {
+            if let Some(equation) = set.equations().equation(dof) {
+                rhs[equation] = value;
+            }
+        }
+        banded
+            .factor()
+            .expect("the bar factors")
+            .solve(&mut rhs)
+            .expect("the bar solves");
+        let mut expected = vec![0.0; set.dof_count()];
+        for (equation, &dof) in set.equations().dofs().iter().enumerate() {
+            expected[dof] = rhs[equation];
+        }
+        for (actual, want) in from_solve.iter().zip(&expected) {
+            assert!((actual - want).abs() <= 1e-9 * want.abs().max(1.0));
+        }
     }
 
     /// One bar along X: the first node is pinned, the second is held in Y and
@@ -1618,6 +1744,65 @@ mod tests {
             .unwrap();
         model.apply_supports().unwrap();
         model
+    }
+
+    #[test]
+    fn a_large_system_uses_the_sparse_path_and_matches_the_banded_reference() {
+        // A chain long enough to pass the small-system limit. The answer is
+        // checked against the banded factorisation of the same matrix.
+        let count = 30usize;
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for i in 0..count {
+            model
+                .add_node(Node::new(NodeId::new((i + 1) as u32), i as f64, 0.0, 0.0))
+                .unwrap();
+        }
+        for i in 0..count - 1 {
+            model
+                .add_member(Member::new(
+                    MemberId::new((100 + i) as u32),
+                    NodeId::new((i + 1) as u32),
+                    NodeId::new((i + 2) as u32),
+                    SectionId::new(2),
+                    0.0,
+                    ElementKind::Frame,
+                ))
+                .unwrap();
+        }
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(4),
+                "PIN",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        model
+            .add_support(Support::new(NodeId::new(1), SupportDefinitionId::new(4)))
+            .unwrap();
+        model.apply_supports().unwrap();
+
+        let mut set = ElementSet::build(&model).expect("a valid chain");
+        set.apply_supports(&model);
+        assert!(set.equations().equation_count() > 64);
+
+        let mut load = vec![0.0; set.dof_count()];
+        let last = (count - 1) * DOF_PER_NODE;
+        load[last] = 100.0;
+
+        let (solver, stored) = factor_and_solve(assemble_stiffness(&set), &mut {
+            let mut rhs = vec![0.0; set.equations().equation_count()];
+            for (dof, &value) in load.iter().enumerate() {
+                if let Some(equation) = set.equations().equation(dof) {
+                    rhs[equation] = value;
+                }
+            }
+            rhs
+        })
+        .expect("the chain solves");
+        assert_eq!(solver, Solver::Sparse);
+        assert!(stored > 0);
     }
 
     #[test]

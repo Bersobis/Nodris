@@ -15,6 +15,7 @@ pub mod error;
 pub mod index;
 pub mod linalg;
 mod mat3;
+pub mod sparse;
 pub mod tolerance;
 mod vec3;
 
@@ -22,6 +23,7 @@ pub use error::SolveError;
 pub use index::{NewIndex, OldIndex, Permutation};
 pub use linalg::{renumber, BandedMatrix, Factored};
 pub use mat3::Mat3;
+pub use sparse::{minimum_degree_order, SparseLdlt, SparseMatrix};
 pub use vec3::Vec3;
 
 /// Analysis real. One name for the type, but not a free switch: the tolerances

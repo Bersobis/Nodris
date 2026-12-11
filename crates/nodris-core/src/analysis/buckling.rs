@@ -16,7 +16,7 @@ use crate::analysis::{
     assemble_geometric, assemble_stiffness, solve, BuildError, ElementSet, LoadError, LoadPlan,
     Method, Provenance, SolveFailure,
 };
-use crate::math::{BandedMatrix, Real};
+use crate::math::{Real, SparseMatrix};
 use crate::model::{CombinationId, Model};
 
 /// How hard the iteration works before it gives up.
@@ -219,14 +219,14 @@ pub fn analyze_buckling(
 
 /// `φᵀKgφ` for a stiffness-normalised `φ`, which is minus the reciprocal of the
 /// factor.
-fn geometric_quotient(geometric: &BandedMatrix, x: &[Real]) -> Real {
+fn geometric_quotient(geometric: &SparseMatrix, x: &[Real]) -> Real {
     let product = geometric.mul_vec(x);
     x.iter().zip(&product).map(|(a, b)| a * b).sum()
 }
 
 /// Removes the component of `x` along each mode already found, in the stiffness
 /// inner product.
-fn deflate(x: &mut [Real], modes: &[Vec<Real>], elastic: &BandedMatrix) {
+fn deflate(x: &mut [Real], modes: &[Vec<Real>], elastic: &SparseMatrix) {
     for mode in modes {
         let product = elastic.mul_vec(mode);
         let denominator: Real = mode.iter().zip(&product).map(|(a, b)| a * b).sum();
@@ -242,7 +242,7 @@ fn deflate(x: &mut [Real], modes: &[Vec<Real>], elastic: &BandedMatrix) {
 }
 
 /// Scales `x` so that `xᵀKx = 1`.
-fn normalise(x: &mut [Real], elastic: &BandedMatrix) -> Option<Real> {
+fn normalise(x: &mut [Real], elastic: &SparseMatrix) -> Option<Real> {
     let product = elastic.mul_vec(x);
     let norm: Real = x.iter().zip(&product).map(|(a, b)| a * b).sum();
     if norm.is_nan() || !norm.is_finite() || norm <= 0.0 {

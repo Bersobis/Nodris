@@ -31,8 +31,8 @@ mod report;
 
 pub use assemble::{
     add_geometric, assemble_geometric, assemble_stiffness, bandwidth_of, internal_forces,
-    reactions, solve, BuildError, ElementInstance, ElementSet, EquationMap, SolveFailure,
-    SolveStats, StiffnessMatrix, TieKind, TieRows,
+    reactions, solve, solve_timed, BuildError, ElementInstance, ElementSet, EquationMap,
+    SolveFailure, SolveStats, Solver, StiffnessMatrix, TieKind, TieRows,
 };
 pub use buckling::{
     analyze_buckling, BucklingError, BucklingMode, BucklingOptions, BucklingReport,

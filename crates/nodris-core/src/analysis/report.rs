@@ -14,8 +14,8 @@
 //! [`Element::end_forces`]: crate::element::Element::end_forces
 
 use crate::analysis::{
-    assemble_stiffness, classify, reactions, solve, BuildError, Diagnostic, ElementSet, LoadError,
-    LoadPlan, Method, Provenance, SolveFailure, SolveStats,
+    assemble_stiffness, classify, reactions, solve_timed, BuildError, Diagnostic, ElementSet,
+    LoadError, LoadPlan, Method, Provenance, SolveFailure, SolveStats,
 };
 use crate::element::{ShellForces, DOF_PER_NODE};
 use crate::math::{Real, Vec3};
@@ -95,8 +95,8 @@ impl AnalysisReport {
             .right_hand_side(model, &set)
             .map_err(ReportError::Load)?;
         let started = std::time::Instant::now();
-        let displacement =
-            solve(&set, assemble_stiffness(&set), &load).map_err(ReportError::Solve)?;
+        let (displacement, (solver, solver_stored)) =
+            solve_timed(&set, assemble_stiffness(&set), &load).map_err(ReportError::Solve)?;
         let elapsed = started.elapsed();
         let reaction = reactions(&set, &displacement, &load).map_err(ReportError::Solve)?;
 
@@ -151,7 +151,9 @@ impl AnalysisReport {
             }
         }
 
-        let stats = SolveStats::of(&set).with_elapsed(elapsed);
+        let stats = SolveStats::of(&set)
+            .with_solver(solver, solver_stored)
+            .with_elapsed(elapsed);
         let diagnostics = classify(model, &stats);
         let provenance = Provenance::for_method(Method::Linear, model, &displacement);
         Ok(Self {
