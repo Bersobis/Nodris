@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 slint = "1"
+nodris-app = { path = "../nodris-app" }
 
 [build-dependencies]
 slint-build = "1"

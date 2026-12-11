@@ -649,6 +649,84 @@ export component ResultRow inherits Rectangle {
     }
 }
 
+/// The command line. It names the value the current command waits for, takes
+/// typed coordinates, and reports what the last submission did. The hint sits
+/// in the feedback slot while no message needs it, so the line never grows a
+/// second row for words that are not state.
+export component CommandBar inherits Rectangle {
+    in property <string> prompt: "Command:";
+    in property <string> message: "";
+    in property <string> hint: "";
+    callback submitted(string);
+    callback cancelled;
+
+    height: 30px;
+    background: Theme.ribbon-bg;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+
+        Text {
+            width: 132px;
+            text: root.prompt;
+            color: Theme.ink;
+            font-size: Theme.label-size;
+            font-family: Theme.readout-font;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        field := Rectangle {
+            horizontal-stretch: 1;
+            height: 20px;
+            background: Theme.field-bg;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: input.has-focus ? Theme.accent : #1E2B31;
+
+            TouchArea { clicked => { input.focus(); } }
+
+            input := TextInput {
+                x: 6px;
+                width: parent.width - 12px;
+                height: 100%;
+                color: Theme.text-light;
+                font-size: Theme.label-size;
+                font-family: Theme.readout-font;
+                single-line: true;
+                vertical-alignment: center;
+                accepted => {
+                    root.submitted(input.text);
+                    input.text = "";
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.cancelled();
+                        input.text = "";
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+        }
+
+        Text {
+            width: 44%;
+            text: root.message != "" ? root.message : root.hint;
+            color: root.message != "" ? Theme.ink : Theme.ink-dim;
+            font-size: root.message != "" ? Theme.label-size : Theme.small-size;
+            font-family: Theme.ui-font;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    init => { input.focus(); }
+}
+
 /// A small numeric field for the status bar, in Consolas so digits stay put.
 /// With no run it shows the words; a measured time takes mint.
 export component StatusValue inherits Rectangle {

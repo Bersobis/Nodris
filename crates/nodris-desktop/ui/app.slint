@@ -33,6 +33,7 @@ import {
     CombinationRow,
     ResultRow,
     StatusValue,
+    CommandBar,
 } from "widgets.slint";
 
 export struct LoadCase {
@@ -60,6 +61,12 @@ export component AppWindow inherits Window {
     in property <string> model-name;
     in property <string> note-text;
     in property <string> units-text;
+
+    // The command line: the value the current command waits for, the result
+    // of the last submission, and the hint the empty field names.
+    in property <string> command-prompt: "Command:";
+    in property <string> command-message: "";
+    in property <string> command-hint: "";
 
     // The model browser, as labels and depths, plus the title of its pane.
     // A row that has children says whether it is expandable and whether it is
@@ -109,6 +116,8 @@ export component AppWindow inherits Window {
     callback tree-selected-changed(int);
     callback case-selected(int);
     callback tree-expand-toggled(int);
+    callback command-submitted(string);
+    callback command-cancelled();
 
     title: root.title-text;
     width: 1300px;
@@ -677,6 +686,17 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+
+        Rectangle { height: 1px; background: Theme.chrome-line; }
+
+        // Command line: the prompt, the typed value, and its last result.
+        CommandBar {
+            prompt: root.command-prompt;
+            message: root.command-message;
+            hint: root.command-hint;
+            submitted(text) => { root.command-submitted(text); }
+            cancelled => { root.command-cancelled(); }
         }
 
         Rectangle { height: 1px; background: Theme.chrome-line; }

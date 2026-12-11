@@ -2722,6 +2722,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nodris-app"
+version = "0.1.0"
+
+[[package]]
 name = "nodris-cli"
 version = "0.1.0"
 dependencies = [
@@ -2738,6 +2742,7 @@ version = "0.1.0"
 name = "nodris-desktop"
 version = "0.1.0"
 dependencies = [
+ "nodris-app",
  "slint",
  "slint-build",
 ]

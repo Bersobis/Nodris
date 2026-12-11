@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/nodris-core",
     "crates/nodris-io",
+    "crates/nodris-app",
     "crates/nodris-cli",
     "crates/nodris-desktop",
 ]

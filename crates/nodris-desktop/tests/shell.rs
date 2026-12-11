@@ -31,10 +31,7 @@ fn the_header_names_its_modes_in_reader_order() {
         .lines()
         .find(|line| line.starts_with("tabs: "))
         .expect("a tabs line");
-    assert_eq!(
-        tabs,
-        "tabs: File, Geometry, Loads, Analysis, Design, View"
-    );
+    assert_eq!(tabs, "tabs: File, Geometry, Loads, Analysis, Design, View");
 }
 
 #[test]
@@ -65,6 +62,16 @@ fn solve_says_the_solver_is_not_connected() {
     let text = headless();
     assert!(
         text.contains("note: The solver is not connected to this window yet"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_command_line_is_ready_for_typed_text() {
+    let text = headless();
+    assert!(text.contains("command: Command:"), "{text}");
+    assert!(
+        text.contains("command-hint: BEAM (L) or COLUMN (C)"),
         "{text}"
     );
 }

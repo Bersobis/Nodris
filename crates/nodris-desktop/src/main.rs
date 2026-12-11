@@ -7,6 +7,10 @@
 //! analysis says so in the status bar instead of printing a time it did not
 //! measure.
 //!
+//! The command line is the other entry point: it sends typed text to the
+//! application crate, which owns the steps and prompts of a command. The
+//! window keeps no state machine of its own.
+//!
 //! `--headless` prints the shell vocabulary and exits without opening a window,
 //! which is what a build machine or a test can check.
 
@@ -14,6 +18,8 @@ slint::include_modules!();
 
 use std::cell::RefCell;
 use std::rc::Rc;
+
+use nodris_app::{CommandLine, HINT};
 
 /// The ribbon tabs, in the order a reader expects: file, modelling, loads,
 /// analysis, design, view.
@@ -46,10 +52,22 @@ struct Section {
 }
 
 const SECTIONS: [Section; 4] = [
-    Section { name: "Structure", children: &["Nodes", "Members"] },
-    Section { name: "Loads", children: &["Load cases"] },
-    Section { name: "Analysis", children: &[] },
-    Section { name: "Design", children: &[] },
+    Section {
+        name: "Structure",
+        children: &["Nodes", "Members"],
+    },
+    Section {
+        name: "Loads",
+        children: &["Load cases"],
+    },
+    Section {
+        name: "Analysis",
+        children: &[],
+    },
+    Section {
+        name: "Design",
+        children: &[],
+    },
 ];
 
 /// One row of the browser as the window draws it.
@@ -98,7 +116,12 @@ fn rows(open: &[bool]) -> Vec<Row> {
         });
         if is_open {
             for child in section.children {
-                rows.push(Row { label: child, depth: 1, expandable: false, open: false });
+                rows.push(Row {
+                    label: child,
+                    depth: 1,
+                    expandable: false,
+                    open: false,
+                });
             }
         }
     }
@@ -152,6 +175,8 @@ fn main() -> Result<(), slint::PlatformError> {
         println!("tabs: {}", TABS.join(", "));
         println!("body: {EMPTY}");
         println!("note: {NOTE}");
+        println!("command: {}", CommandLine::new().prompt());
+        println!("command-hint: {HINT}");
         return Ok(());
     }
 
@@ -162,6 +187,12 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_units_text(UNITS.into());
     window.set_empty_text(EMPTY.into());
     window.set_tabs(strings(&TABS));
+
+    // The command line keeps the steps; the window only sends the text and
+    // shows the prompt and the result it gets back.
+    let command_line = Rc::new(RefCell::new(CommandLine::new()));
+    window.set_command_prompt(command_line.borrow().prompt().into());
+    window.set_command_hint(HINT.into());
 
     // The browser rows and their open state; Rust owns both.
     let open_state = Rc::new(RefCell::new([true; SECTIONS.len()]));
@@ -196,6 +227,26 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_load_cases(slint::ModelRc::from(cases.as_slice()));
     window.set_combinations(slint::ModelRc::from(combinations.as_slice()));
     window.set_results(slint::ModelRc::from(results.as_slice()));
+
+    let handle = window.as_weak();
+    let line = command_line.clone();
+    window.on_command_submitted(move |text| {
+        if let Some(window) = handle.upgrade() {
+            let reply = line.borrow_mut().submit(text.as_str());
+            window.set_command_prompt(reply.prompt.into());
+            window.set_command_message(reply.message.unwrap_or_default().into());
+        }
+    });
+
+    let handle = window.as_weak();
+    let line = command_line.clone();
+    window.on_command_cancelled(move || {
+        if let Some(window) = handle.upgrade() {
+            let reply = line.borrow_mut().cancel();
+            window.set_command_prompt(reply.prompt.into());
+            window.set_command_message(reply.message.unwrap_or_default().into());
+        }
+    });
 
     // Run analysis has nothing to call yet, so it reports that once and keeps
     // the status bar honest.
