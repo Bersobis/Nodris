@@ -41,7 +41,7 @@ impl Default for BucklingOptions {
 }
 
 /// Why the factors could not be extracted.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BucklingError {
     /// The model could not be turned into elements.
     Build(BuildError),

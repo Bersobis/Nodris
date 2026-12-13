@@ -16,7 +16,7 @@ use crate::element::{
     node_dofs, Element, ElementError, FrameElement, IgaPatchElement, InitialStress, ShellElement,
     TrussElement, DOF_PER_NODE,
 };
-use crate::math::{BandedMatrix, Real, SolveError, SparseMatrix, Vec3};
+use crate::math::{BandedMatrix, Ordering, Real, SolveError, SparseMatrix, Vec3};
 use crate::model::{
     AreaId, AreaKind, CouplingProblem, ElementKind, Material, MaterialId, MemberId, Model,
     ModelError, ModelIndex, NodeId, ObjectKind, ObjectRef, PatchEdge, SectionId, SplinePatch,
@@ -483,6 +483,8 @@ pub struct ElementSet {
     /// freedom. Filled by [`ElementSet::apply_supports`].
     restrained: Vec<bool>,
     deactivated: usize,
+    /// Document id of each numbered node. A mesh node has none.
+    node_ids: Vec<Option<NodeId>>,
 }
 
 impl ElementSet {
@@ -606,6 +608,9 @@ impl ElementSet {
         let node_count = model.nodes().len() + mesh_nodes;
         let ties = TieRows::from_model(model).map_err(|source| BuildError::Tie { source })?;
         let dof_count = node_count * DOF_PER_NODE;
+        let mut node_ids: Vec<Option<NodeId>> =
+            model.nodes().iter().map(|node| Some(node.id)).collect();
+        node_ids.resize(node_count, None);
         Ok(Self {
             instances,
             node_count,
@@ -613,6 +618,7 @@ impl ElementSet {
             ties,
             restrained: vec![false; dof_count],
             deactivated: 0,
+            node_ids,
         })
     }
 
@@ -728,6 +734,14 @@ impl ElementSet {
     pub fn equations(&self) -> &EquationMap {
         &self.equations
     }
+
+    /// Document id of the node at a numbering position, if it is a model node.
+    ///
+    /// A node a mesher adds has no document id and returns `None`. Parts are
+    /// named with these ids; a mesh-only part has none to name.
+    pub fn node_id(&self, position: usize) -> Option<NodeId> {
+        self.node_ids.get(position).copied().flatten()
+    }
 }
 
 /// Position of a node by its position in the model.
@@ -792,15 +806,62 @@ impl StiffnessMatrix {
     pub fn banded_stored(&self) -> usize {
         self.matrix.dim() * self.bandwidth
     }
+
+    /// A matrix from a sparse part and its local bandwidth.
+    pub(crate) fn from_parts(matrix: SparseMatrix, bandwidth: usize) -> Self {
+        Self {
+            matrix,
+            bandwidth: bandwidth.max(1),
+        }
+    }
 }
 
 /// Which solver a system was solved with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Solver {
-    /// The sparse factorisation, with a minimum-degree numbering.
+    /// The sparse factorisation, with the cheaper of two elimination orderings.
     Sparse,
     /// The banded factorisation, kept as the small-system fallback.
     Banded,
+}
+
+/// Which solver and ordering solved a system, and the entries each ordering
+/// needed. A banded run has no ordering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SolveChoice {
+    solver: Solver,
+    stored: usize,
+    ordering: Option<Ordering>,
+    counts: [Option<usize>; 2],
+    parts: Vec<crate::analysis::parts::SolvePart>,
+}
+
+impl SolveChoice {
+    /// The solver that ran.
+    pub fn solver(&self) -> Solver {
+        self.solver
+    }
+
+    /// Entries the chosen solver stored.
+    pub fn stored(&self) -> usize {
+        self.stored
+    }
+
+    /// The elimination ordering a sparse run used, or `None` for the banded
+    /// path.
+    pub fn ordering(&self) -> Option<Ordering> {
+        self.ordering
+    }
+
+    /// Entries the named ordering needs, when the run evaluated it.
+    pub fn stored_by(&self, ordering: Ordering) -> Option<usize> {
+        self.counts[ordering.index()]
+    }
+
+    /// The connected parts the system was solved in.
+    pub fn parts(&self) -> &[crate::analysis::parts::SolvePart] {
+        &self.parts
+    }
 }
 
 /// Half-bandwidth implied by the element connectivity, in equations.
@@ -931,9 +992,10 @@ pub fn add_geometric(matrix: &mut StiffnessMatrix, set: &ElementSet, stresses: &
 /// What an analysis had to do to the model to solve it.
 ///
 /// The numbers a solve produces are only half the answer: how many equations
-/// were actually solved, how many degrees of freedom were removed and why, and
-/// how wide the band turned out all describe the run. Producing them here keeps
-/// a panel from reconstructing them from the model and guessing.
+/// were actually solved, how many degrees of freedom were removed and why, how
+/// wide the band turned out and which ordering the sparse factor chose all
+/// describe the run. Producing them here keeps a panel from reconstructing them
+/// from the model and guessing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolveStats {
     equations: usize,
@@ -942,7 +1004,10 @@ pub struct SolveStats {
     bandwidth: usize,
     stored: usize,
     solver: Solver,
+    ordering: Option<Ordering>,
+    counts: [Option<usize>; 2],
     elapsed: std::time::Duration,
+    parts: usize,
 }
 
 impl Default for SolveStats {
@@ -954,7 +1019,10 @@ impl Default for SolveStats {
             bandwidth: 0,
             stored: 0,
             solver: Solver::Banded,
+            ordering: None,
+            counts: [None; 2],
             elapsed: std::time::Duration::ZERO,
+            parts: 0,
         }
     }
 }
@@ -971,7 +1039,10 @@ impl SolveStats {
             bandwidth,
             stored: equations * bandwidth,
             solver: Solver::Banded,
+            ordering: None,
+            counts: [None; 2],
             elapsed: std::time::Duration::ZERO,
+            parts: 0,
         }
     }
 
@@ -1013,11 +1084,29 @@ impl SolveStats {
         self.solver
     }
 
-    /// Records the solver a run used and how many entries its factor stored.
-    pub fn with_solver(mut self, solver: Solver, stored: usize) -> Self {
-        self.solver = solver;
-        self.stored = stored;
+    /// The ordering a sparse run used, or `None` for the banded path.
+    pub fn ordering(&self) -> Option<Ordering> {
+        self.ordering
+    }
+
+    /// Entries the named ordering needed, when a sparse run evaluated it.
+    pub fn stored_by(&self, ordering: Ordering) -> Option<usize> {
+        self.counts[ordering.index()]
+    }
+
+    /// Records what a run chose and how many entries each path stored.
+    pub fn with_choice(mut self, choice: &SolveChoice) -> Self {
+        self.solver = choice.solver;
+        self.stored = choice.stored;
+        self.ordering = choice.ordering;
+        self.counts = choice.counts;
+        self.parts = choice.parts.len();
         self
+    }
+
+    /// Connected parts the system was solved in. Zero before a run.
+    pub fn parts(&self) -> usize {
+        self.parts
     }
 
     /// How long the solve took, when it was measured.
@@ -1040,7 +1129,7 @@ pub fn assemble_geometric(set: &ElementSet, stresses: &[InitialStress]) -> Stiff
 }
 
 /// Why the reduced system could not be solved.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SolveFailure {
     /// No degree of freedom is an unknown, so there is nothing to solve.
     NoFreeEquations,
@@ -1053,6 +1142,14 @@ pub enum SolveFailure {
     },
     /// The reduced matrix is singular or not positive definite.
     Solve(SolveError),
+    /// One connected part could not be solved. The failure names the joints
+    /// of that part, since a pivot number alone says nothing a user can find.
+    Part {
+        /// The underlying solver error, in global equation numbering.
+        source: SolveError,
+        /// Joint ids of the part that failed, in model order.
+        nodes: Vec<NodeId>,
+    },
 }
 
 impl std::fmt::Display for SolveFailure {
@@ -1066,6 +1163,15 @@ impl std::fmt::Display for SolveFailure {
                 "a vector has {found} entries where the set has {expected} degrees of freedom"
             ),
             Self::Solve(error) => write!(f, "{error}"),
+            Self::Part { source, nodes } => {
+                let list: Vec<String> = nodes.iter().map(|node| node.get().to_string()).collect();
+                write!(
+                    f,
+                    "the connected part at joint(s) {} could not be solved: {source}; \
+                     it floats or is not held - add a support or a tie",
+                    list.join(", ")
+                )
+            }
         }
     }
 }
@@ -1088,14 +1194,13 @@ pub fn solve(
     solve_timed(set, matrix, load).map(|(displacement, _)| displacement)
 }
 
-/// Solves the reduced system and reports which solver ran and how many
-/// entries its factor stored. The displacement is expanded to every global
-/// degree of freedom, as in [`solve`].
+/// Solves the reduced system and reports the choice it made. The displacement
+/// is expanded to every global degree of freedom, as in [`solve`].
 pub fn solve_timed(
     set: &ElementSet,
     matrix: StiffnessMatrix,
     load: &[Real],
-) -> Result<(Vec<Real>, (Solver, usize)), SolveFailure> {
+) -> Result<(Vec<Real>, SolveChoice), SolveFailure> {
     if load.len() != set.dof_count() {
         return Err(SolveFailure::Length {
             expected: set.dof_count(),
@@ -1114,7 +1219,7 @@ pub fn solve_timed(
         }
     }
 
-    let choice = factor_and_solve(matrix, &mut right_hand_side)?;
+    let choice = solve_in_parts(set, matrix, &mut right_hand_side)?;
 
     let mut displacement = vec![0.0; set.dof_count()];
     for (equation, &dof) in equations.dofs().iter().enumerate() {
@@ -1134,15 +1239,120 @@ pub fn solve_timed(
     Ok((displacement, choice))
 }
 
+/// Solves `right_hand_side` part by part and reports the combined choice.
+/// Each part keeps the banded/sparse rule for its own size. The combined
+/// choice sums stored counts and names an ordering only if all sparse parts
+/// used the same one.
+fn solve_in_parts(
+    set: &ElementSet,
+    matrix: StiffnessMatrix,
+    right_hand_side: &mut [Real],
+) -> Result<SolveChoice, SolveFailure> {
+    let parts = crate::analysis::parts::parts_of(set);
+    let total = set.equations().equation_count();
+    let mut local_of = vec![usize::MAX; total];
+    let mut stored = 0usize;
+    let mut any_sparse = false;
+    let mut agreed = true;
+    let mut ordering = None;
+    let mut sums: [Option<usize>; 2] = [Some(0), Some(0)];
+
+    for part in &parts {
+        for (local, &equation) in part.equations.iter().enumerate() {
+            local_of[equation] = local;
+        }
+        let mut local_rhs: Vec<Real> = part
+            .equations
+            .iter()
+            .map(|&equation| right_hand_side[equation])
+            .collect();
+        let sub = crate::analysis::parts::submatrix(&matrix, part, &local_of);
+        let choice = factor_and_solve(sub, &mut local_rhs).map_err(|failure| {
+            let SolveFailure::Solve(error) = failure else {
+                return failure;
+            };
+            SolveFailure::Part {
+                source: remap_error(error, part),
+                nodes: part.nodes().to_vec(),
+            }
+        })?;
+        for (local, &equation) in part.equations.iter().enumerate() {
+            right_hand_side[equation] = local_rhs[local];
+            local_of[equation] = usize::MAX;
+        }
+        stored = stored.saturating_add(choice.stored);
+        if choice.solver == Solver::Sparse {
+            match (any_sparse, ordering, choice.ordering) {
+                (false, _, Some(next)) => ordering = Some(next),
+                (true, Some(current), Some(next)) if current == next => {}
+                (true, _, _) => agreed = false,
+                _ => {}
+            }
+            any_sparse = true;
+            for (slot, ordering) in sums.iter_mut().zip([
+                Ordering::MinimumDegree,
+                Ordering::NestedDissection,
+            ]) {
+                *slot = match (*slot, choice.stored_by(ordering)) {
+                    (Some(sum), Some(part_count)) => Some(sum.saturating_add(part_count)),
+                    _ => None,
+                };
+            }
+        }
+    }
+
+    Ok(SolveChoice {
+        solver: if any_sparse {
+            Solver::Sparse
+        } else {
+            Solver::Banded
+        },
+        stored,
+        ordering: if any_sparse && agreed { ordering } else { None },
+        counts: if any_sparse { sums } else { [None; 2] },
+        parts,
+    })
+}
+
+fn remap_error(error: SolveError, part: &crate::analysis::parts::SolvePart) -> SolveError {
+    let global = |local: usize| part.equations.get(local).copied().unwrap_or(local);
+    match error {
+        SolveError::Singular { equation } => SolveError::Singular {
+            equation: global(equation),
+        },
+        SolveError::NotPositiveDefinite { equation } => {
+            SolveError::NotPositiveDefinite {
+                equation: global(equation),
+            }
+        },
+        SolveError::NotFinite { equation } => SolveError::NotFinite {
+            equation: global(equation),
+        },
+        SolveError::NonFiniteRightHandSide { equation } => {
+            SolveError::NonFiniteRightHandSide {
+                equation: global(equation),
+            }
+        }
+        SolveError::ResidualTooLarge {
+            equation,
+            residual,
+        } => SolveError::ResidualTooLarge {
+            equation: global(equation),
+            residual,
+        },
+    }
+}
+
 /// Factors `matrix` and solves for `right_hand_side` in place.
 ///
-/// The sparse factorisation is the default. A small system keeps the banded
-/// path, whose stored slot count is then the smaller of the two. The choice is
-/// by stored count and dimension, never by a model name.
+/// The sparse factorisation is the default, and it keeps the cheaper of its two
+/// orderings by stored count. A small system keeps the banded path, whose stored
+/// slot count is then the smaller of the two. The choice is by stored count and
+/// dimension, never by a model name.
 fn factor_and_solve(
     matrix: StiffnessMatrix,
     right_hand_side: &mut [Real],
-) -> Result<(Solver, usize), SolveFailure> {
+) -> Result<SolveChoice, SolveFailure> {
     let banded_stored = matrix.banded_stored();
     let use_banded = right_hand_side.len() <= 64 && banded_stored <= 4096;
     if use_banded {
@@ -1157,14 +1367,31 @@ fn factor_and_solve(
         factored
             .solve(right_hand_side)
             .map_err(SolveFailure::Solve)?;
-        Ok((Solver::Banded, stored))
+        Ok(SolveChoice {
+            solver: Solver::Banded,
+            stored,
+            ordering: None,
+            counts: [None; 2],
+            parts: Vec::new(),
+        })
     } else {
         let factored = matrix.into_matrix().factor().map_err(SolveFailure::Solve)?;
         let stored = factored.stored();
+        let ordering = factored.ordering();
+        let counts = [
+            factored.stored_by(Ordering::MinimumDegree),
+            factored.stored_by(Ordering::NestedDissection),
+        ];
         factored
             .solve(right_hand_side)
             .map_err(SolveFailure::Solve)?;
-        Ok((Solver::Sparse, stored))
+        Ok(SolveChoice {
+            solver: Solver::Sparse,
+            stored,
+            ordering: Some(ordering),
+            counts,
+            parts: Vec::new(),
+        })
     }
 }
 
@@ -1791,7 +2018,7 @@ mod tests {
         let last = (count - 1) * DOF_PER_NODE;
         load[last] = 100.0;
 
-        let (solver, stored) = factor_and_solve(assemble_stiffness(&set), &mut {
+        let choice = factor_and_solve(assemble_stiffness(&set), &mut {
             let mut rhs = vec![0.0; set.equations().equation_count()];
             for (dof, &value) in load.iter().enumerate() {
                 if let Some(equation) = set.equations().equation(dof) {
@@ -1801,8 +2028,129 @@ mod tests {
             rhs
         })
         .expect("the chain solves");
-        assert_eq!(solver, Solver::Sparse);
-        assert!(stored > 0);
+        assert_eq!(choice.solver(), Solver::Sparse);
+        assert!(choice.stored() > 0);
+        assert!(choice.ordering().is_some());
+        for ordering in [Ordering::MinimumDegree, Ordering::NestedDissection] {
+            assert!(choice.stored_by(ordering).is_some());
+        }
+    }
+
+    /// Two unconnected frames. The second root is held only if asked.
+    fn two_frame_model(fix_second: bool) -> Model {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, x) in [(1, 0.0), (2, 2.0), (3, 10.0), (4, 12.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, 0.0, 0.0))
+                .unwrap();
+        }
+        model
+            .add_member(Member::new(
+                MemberId::new(10),
+                NodeId::new(1),
+                NodeId::new(2),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Frame,
+            ))
+            .unwrap();
+        model
+            .add_member(Member::new(
+                MemberId::new(11),
+                NodeId::new(3),
+                NodeId::new(4),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Frame,
+            ))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(20),
+                "FIXED",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        model
+            .add_support(Support::new(NodeId::new(1), SupportDefinitionId::new(20)))
+            .unwrap();
+        if fix_second {
+            model
+                .add_support(Support::new(NodeId::new(3), SupportDefinitionId::new(20)))
+                .unwrap();
+        }
+        model.apply_supports().unwrap();
+        model
+    }
+
+    #[test]
+    fn two_separate_frames_solve_and_report_two_parts() {
+        let model = two_frame_model(true);
+        let mut set = ElementSet::build(&model).expect("two frames");
+        set.apply_supports(&model);
+        let parts = crate::analysis::parts_of(&set);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].nodes(), &[NodeId::new(2)]);
+        assert_eq!(parts[1].nodes(), &[NodeId::new(4)]);
+
+        let mut load = vec![0.0; set.dof_count()];
+        load[1 * DOF_PER_NODE + 2] = -1.0;
+        load[3 * DOF_PER_NODE + 2] = -2.0;
+        let displacement =
+            solve(&set, assemble_stiffness(&set), &load).expect("both frames solve");
+        let stiffness = 210_000_000.0 * 8.356e-5;
+        for (tip_dof, force) in [(1 * DOF_PER_NODE + 2, 1.0), (3 * DOF_PER_NODE + 2, 2.0)] {
+            let expected = force * 2.0_f64.powi(3) / (3.0 * stiffness);
+            assert!(
+                (displacement[tip_dof] + expected).abs() < 1.0e-9 * expected,
+                "{displacement:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_frame_reports_one_part_and_the_same_answer() {
+        let model = bar_model();
+        let mut set = ElementSet::build(&model).expect("a valid bar");
+        set.apply_supports(&model);
+        let parts = crate::analysis::parts_of(&set);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].nodes(), &[NodeId::new(2)]);
+
+        let mut load = vec![0.0; set.dof_count()];
+        load[DOF_PER_NODE] = 100.0;
+        let displacement =
+            solve(&set, assemble_stiffness(&set), &load).expect("one bar solves");
+        let axial = 210_000_000.0 * 5.38e-3 / 2.0;
+        let expected = 100.0 / axial;
+        assert!(
+            (displacement[DOF_PER_NODE] - expected).abs() < 1.0e-12 * expected.abs(),
+            "{displacement:?}"
+        );
+    }
+
+    #[test]
+    fn a_floating_part_names_its_joints() {
+        let model = two_frame_model(false);
+        let mut set = ElementSet::build(&model).expect("two frames");
+        set.apply_supports(&model);
+        let parts = crate::analysis::parts_of(&set);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1].nodes(), &[NodeId::new(3), NodeId::new(4)]);
+
+        let mut load = vec![0.0; set.dof_count()];
+        load[1 * DOF_PER_NODE + 2] = -1.0;
+        let failure = solve(&set, assemble_stiffness(&set), &load)
+            .err()
+            .expect("the floating part fails");
+        match failure {
+            SolveFailure::Part { nodes, .. } => {
+                assert_eq!(nodes, vec![NodeId::new(3), NodeId::new(4)]);
+            }
+            other => panic!("expected a part failure naming joints 3 and 4, got {other:?}"),
+        }
     }
 
     #[test]

@@ -8,14 +8,13 @@
 //!
 //! [`SparseMatrix`] is the assembly form. Entries are added by global column,
 //! so an assembly loop can write either triangle. [`SparseMatrix::factor`]
-//! reads the lower triangle, reorders it by minimum degree, and returns a
-//! factor that solves against many right-hand sides.
-
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+//! reads the lower triangle, reorders it, and returns a factor that solves
+//! against many right-hand sides. The order is the cheaper of minimum degree
+//! and nested dissection, measured by the entries each one stores.
 
 use super::error::SolveError;
 use super::index::OldIndex;
+use super::ordering::{self, Elimination, Ordering};
 use super::tolerance::{PIVOT_RELATIVE, RESIDUAL};
 use super::Real;
 
@@ -147,8 +146,42 @@ impl SparseMatrix {
     /// [`SolveError`] as the banded path, with the equation in the original
     /// numbering.
     pub fn factor(self) -> Result<SparseLdlt, SolveError> {
+        let [minimum_degree, nested_dissection] = ordering::candidates(&adjacency(&self.rows));
+        let mut counts = [None; 2];
+        counts[minimum_degree.ordering.index()] = Some(minimum_degree.stored);
+        counts[nested_dissection.ordering.index()] = Some(nested_dissection.stored);
+        let chosen = if nested_dissection.stored < minimum_degree.stored {
+            nested_dissection
+        } else {
+            minimum_degree
+        };
+        self.factor_with_elimination(chosen, counts)
+    }
+
+    /// Factors the matrix in one named ordering.
+    ///
+    /// [`SparseMatrix::factor`] evaluates both orderings and keeps the cheaper;
+    /// this entry point exists for a comparison, so a caller can measure one
+    /// rule on its own.
+    pub fn factor_with(self, ordering: Ordering) -> Result<SparseLdlt, SolveError> {
+        let elimination = ordering::elimination(&adjacency(&self.rows), ordering);
+        let mut counts = [None; 2];
+        counts[ordering.index()] = Some(elimination.stored);
+        self.factor_with_elimination(elimination, counts)
+    }
+
+    fn factor_with_elimination(
+        self,
+        elimination: Elimination,
+        counts: [Option<usize>; 2],
+    ) -> Result<SparseLdlt, SolveError> {
         let n = self.n;
-        let (permutation, pattern) = order_and_pattern(&self);
+        let Elimination {
+            ordering,
+            permutation,
+            pattern,
+            stored,
+        } = elimination;
         let inverse = invert(&permutation);
         let original_diagonal: Vec<Real> = (0..n).map(|i| self.get(i, i)).collect();
 
@@ -177,7 +210,6 @@ impl SparseMatrix {
         // L(q, r) D[r]) / D[q]` over the shared earlier columns.
         let mut rows: Vec<Vec<(usize, Real)>> = vec![Vec::new(); n];
         let mut diagonal = vec![0.0; n];
-        let mut stored = 0usize;
         for p in 0..n {
             let columns = &pattern[p];
             debug_assert!(
@@ -232,21 +264,22 @@ impl SparseMatrix {
                 });
             }
             diagonal[p] = pivot_value;
-            stored += factor_row.len();
             rows[p] = factor_row;
         }
 
         Ok(SparseLdlt {
             a: self,
+            ordering,
             permutation,
             rows,
             diagonal,
             stored,
+            counts,
         })
     }
 }
 
-/// A factorised [`SparseMatrix`] in a minimum-degree numbering.
+/// A factorised [`SparseMatrix`].
 ///
 /// `permutation[new] = old`, in the same direction as
 /// [`Permutation`](super::index::Permutation). The factor holds the entries of
@@ -256,10 +289,12 @@ impl SparseMatrix {
 #[derive(Clone, Debug)]
 pub struct SparseLdlt {
     a: SparseMatrix,
+    ordering: Ordering,
     permutation: Vec<OldIndex>,
     rows: Vec<Vec<(usize, Real)>>,
     diagonal: Vec<Real>,
     stored: usize,
+    counts: [Option<usize>; 2],
 }
 
 impl SparseLdlt {
@@ -268,6 +303,20 @@ impl SparseLdlt {
     /// counts band slots including zeros.
     pub fn stored(&self) -> usize {
         self.stored
+    }
+
+    /// The ordering the factor used.
+    pub fn ordering(&self) -> Ordering {
+        self.ordering
+    }
+
+    /// Factor entries the named ordering needs, when the factor evaluated it.
+    ///
+    /// [`SparseMatrix::factor`] evaluates both orderings, so both numbers are
+    /// known and the smaller one is [`SparseLdlt::stored`].
+    /// [`SparseMatrix::factor_with`] evaluates one, so the other is `None`.
+    pub fn stored_by(&self, ordering: Ordering) -> Option<usize> {
+        self.counts[ordering.index()]
     }
 
     /// Solves `A x = b`, overwriting `b` with the solution.
@@ -319,26 +368,21 @@ impl SparseLdlt {
     }
 }
 
-/// Minimum-degree elimination order of the graph of `matrix`.
+/// Elimination order of the graph of `matrix`, by the named rule.
 ///
 /// Ties go to the lowest original number, so the order is a function of the
 /// matrix and not of the run. A disconnected graph is ordered part by part.
 /// Explicit zero entries count as graph edges: dropping one can only reduce
 /// fill, and the caller decides what was written.
-pub fn minimum_degree_order(matrix: &SparseMatrix) -> Vec<OldIndex> {
-    order_and_pattern(matrix).0
+pub fn order(matrix: &SparseMatrix, ordering: Ordering) -> Vec<OldIndex> {
+    ordering::permutation(&adjacency(&matrix.rows), ordering)
 }
 
-/// The minimum-degree order and the row pattern of its factor.
-///
-/// `pattern[p]` lists the columns `q < p` that row `p` of `L` can hold, in
-/// ascending order. Eliminating a node joins its remaining neighbours, so
-/// those pairs are the fill: the ordering pass is the only place that has to
-/// follow the graph.
-fn order_and_pattern(matrix: &SparseMatrix) -> (Vec<OldIndex>, Vec<Vec<usize>>) {
-    let n = matrix.n;
+/// The graph of the stored entries: each row sorted and without repeats.
+fn adjacency(rows: &[Vec<(usize, Real)>]) -> Vec<Vec<usize>> {
+    let n = rows.len();
     let mut graph: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (i, row) in matrix.rows.iter().enumerate() {
+    for (i, row) in rows.iter().enumerate() {
         for &(j, _) in row {
             if j != i {
                 graph[i].push(j);
@@ -350,51 +394,7 @@ fn order_and_pattern(matrix: &SparseMatrix) -> (Vec<OldIndex>, Vec<Vec<usize>>) 
         neighbours.sort_unstable();
         neighbours.dedup();
     }
-
-    let mut active = vec![true; n];
-    let mut heap: BinaryHeap<(Reverse<usize>, Reverse<usize>)> = graph
-        .iter()
-        .enumerate()
-        .map(|(node, neighbours)| (Reverse(neighbours.len()), Reverse(node)))
-        .collect();
-    let mut order: Vec<OldIndex> = Vec::with_capacity(n);
-    let mut edges: Vec<(usize, usize)> = Vec::new();
-    while let Some((Reverse(degree), Reverse(node))) = heap.pop() {
-        if !active[node] || degree != graph[node].len() {
-            continue;
-        }
-        active[node] = false;
-        let column = order.len();
-        order.push(OldIndex::new(node));
-        let neighbours = std::mem::take(&mut graph[node]);
-        for &neighbour in &neighbours {
-            graph[neighbour].retain(|&value| value != node);
-            edges.push((column, neighbour));
-        }
-        for (index, &a) in neighbours.iter().enumerate() {
-            for &b in &neighbours[index + 1..] {
-                if let Err(at) = graph[a].binary_search(&b) {
-                    graph[a].insert(at, b);
-                }
-                if let Err(at) = graph[b].binary_search(&a) {
-                    graph[b].insert(at, a);
-                }
-            }
-        }
-        for &neighbour in &neighbours {
-            heap.push((Reverse(graph[neighbour].len()), Reverse(neighbour)));
-        }
-    }
-
-    let inverse = invert(&order);
-    let mut pattern: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (column, node) in edges {
-        pattern[inverse[node]].push(column);
-    }
-    for row in pattern.iter_mut() {
-        row.sort_unstable();
-    }
-    (order, pattern)
+    graph
 }
 
 fn invert(permutation: &[OldIndex]) -> Vec<usize> {
@@ -494,9 +494,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_filled_grid_solves_to_its_residual() {
-        let m = 6;
+    fn grid(m: usize) -> SparseMatrix {
         let n = m * m;
         let mut a = SparseMatrix::new(n);
         for i in 0..m {
@@ -511,7 +509,14 @@ mod tests {
                 }
             }
         }
-        let b: Vec<Real> = (0..n).map(|i| 1.0 + i as Real).collect();
+        a
+    }
+
+    #[test]
+    fn a_filled_grid_solves_to_its_residual() {
+        let m = 6;
+        let a = grid(m);
+        let b: Vec<Real> = (0..m * m).map(|i| 1.0 + i as Real).collect();
         let mut x = b.clone();
         a.clone()
             .factor()
@@ -521,6 +526,36 @@ mod tests {
         let product = a.mul_vec(&x);
         for (got, want) in product.iter().zip(&b) {
             assert!((got - want).abs() < 1e-8, "got {got} want {want}");
+        }
+    }
+
+    #[test]
+    fn both_orderings_solve_the_same_grid() {
+        let a = grid(8);
+        let b: Vec<Real> = (0..a.dim()).map(|i| 1.0 + i as Real).collect();
+        let mut solutions = Vec::new();
+        let mut counts = Vec::new();
+        for ordering in [Ordering::MinimumDegree, Ordering::NestedDissection] {
+            let mut x = b.clone();
+            let factor = a.clone().factor_with(ordering).expect("the grid factors");
+            assert_eq!(factor.ordering(), ordering);
+            assert_eq!(factor.stored_by(ordering), Some(factor.stored()));
+            counts.push(factor.stored());
+            factor.solve(&mut x).expect("the grid solves");
+            solutions.push(x);
+        }
+        for (nested, minimum) in solutions[1].iter().zip(&solutions[0]) {
+            assert!(
+                (nested - minimum).abs() <= 1e-9 * minimum.abs().max(1.0),
+                "the orderings disagree: {nested} against {minimum}"
+            );
+        }
+
+        // The unforced factor keeps the cheaper of the two and reports both.
+        let chosen = a.clone().factor().expect("the grid factors");
+        assert_eq!(chosen.stored(), counts[0].min(counts[1]));
+        for ordering in [Ordering::MinimumDegree, Ordering::NestedDissection] {
+            assert!(chosen.stored_by(ordering).is_some());
         }
     }
 

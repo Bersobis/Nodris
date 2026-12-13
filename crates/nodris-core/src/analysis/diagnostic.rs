@@ -225,6 +225,20 @@ pub fn classify(model: &Model, stats: &SolveStats) -> Vec<Diagnostic> {
             ),
         );
     }
+    if stats.parts() > 1 {
+        out.push(
+            Diagnostic::solver(
+                DiagnosticSeverity::Info,
+                format!(
+                    "the system has {} connected parts with no coupling between them",
+                    stats.parts()
+                ),
+            )
+            .with_remediation(
+                "this is expected for separate buildings in one file; check any part that should be tied",
+            ),
+        );
+    }
     if stats.tied() > 0 {
         out.push(Diagnostic::solver(
             DiagnosticSeverity::Info,

@@ -37,7 +37,7 @@ impl Default for PDelta {
 }
 
 /// Why a second-order analysis could not finish.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PDeltaError {
     /// The model could not be turned into elements.
     Build(BuildError),

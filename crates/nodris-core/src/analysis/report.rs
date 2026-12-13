@@ -15,14 +15,14 @@
 
 use crate::analysis::{
     assemble_stiffness, classify, reactions, solve_timed, BuildError, Diagnostic, ElementSet,
-    LoadError, LoadPlan, Method, Provenance, SolveFailure, SolveStats,
+    LoadError, LoadPlan, Method, Provenance, SolveFailure, SolvePart, SolveStats,
 };
 use crate::element::{ShellForces, DOF_PER_NODE};
 use crate::math::{Real, Vec3};
 use crate::model::{CombinationId, MemberId, Model, NodeId, ObjectKind, ObjectRef};
 
 /// Why a combination could not be turned into results.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ReportError {
     /// The model could not be turned into elements.
     Build(BuildError),
@@ -81,6 +81,7 @@ pub struct AnalysisReport {
     members: Vec<MemberResult>,
     shells: Vec<ShellResult>,
     stats: SolveStats,
+    parts: Vec<SolvePart>,
     diagnostics: Vec<Diagnostic>,
     provenance: Provenance,
 }
@@ -95,7 +96,7 @@ impl AnalysisReport {
             .right_hand_side(model, &set)
             .map_err(ReportError::Load)?;
         let started = std::time::Instant::now();
-        let (displacement, (solver, solver_stored)) =
+        let (displacement, choice) =
             solve_timed(&set, assemble_stiffness(&set), &load).map_err(ReportError::Solve)?;
         let elapsed = started.elapsed();
         let reaction = reactions(&set, &displacement, &load).map_err(ReportError::Solve)?;
@@ -152,7 +153,7 @@ impl AnalysisReport {
         }
 
         let stats = SolveStats::of(&set)
-            .with_solver(solver, solver_stored)
+            .with_choice(&choice)
             .with_elapsed(elapsed);
         let diagnostics = classify(model, &stats);
         let provenance = Provenance::for_method(Method::Linear, model, &displacement);
@@ -162,6 +163,7 @@ impl AnalysisReport {
             members,
             shells,
             stats,
+            parts: choice.parts().to_vec(),
             diagnostics,
             provenance,
         })
@@ -175,6 +177,11 @@ impl AnalysisReport {
     /// What the solve had to do: equations, removals, bandwidth and timing.
     pub fn stats(&self) -> SolveStats {
         self.stats
+    }
+
+    /// The connected parts the system was solved in, with the joints of each.
+    pub fn parts(&self) -> &[SolvePart] {
+        &self.parts
     }
 
     /// Model diagnostics and solver warnings, in one list with their class.
@@ -369,6 +376,85 @@ mod tests {
             .provenance()
             .render()
             .starts_with("nodris p-delta"));
+    }
+
+    #[test]
+    fn two_separate_frames_report_two_parts() {
+        let mut model = Model::new();
+        model.add_material(material()).unwrap();
+        model.add_section(section()).unwrap();
+        for (id, x) in [(1, 0.0), (2, 2.0), (3, 10.0), (4, 12.0)] {
+            model
+                .add_node(Node::new(NodeId::new(id), x, 0.0, 0.0))
+                .unwrap();
+        }
+        model
+            .add_member(Member::new(
+                MemberId::new(10),
+                NodeId::new(1),
+                NodeId::new(2),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Frame,
+            ))
+            .unwrap();
+        model
+            .add_member(Member::new(
+                MemberId::new(11),
+                NodeId::new(3),
+                NodeId::new(4),
+                SectionId::new(2),
+                0.0,
+                ElementKind::Frame,
+            ))
+            .unwrap();
+        model
+            .add_load_case(LoadCase::new(LoadCaseId::new(12), "LC"))
+            .unwrap();
+        for (node, force) in [(2, -1.0), (4, -2.0)] {
+            model
+                .add_load(Load::Nodal {
+                    case: LoadCaseId::new(12),
+                    load: NodalLoad::new(NodeId::new(node), [0.0, 0.0, force], [0.0; 3]),
+                })
+                .unwrap();
+        }
+        model
+            .add_combination(Combination::new(
+                CombinationId::new(13),
+                "ULS",
+                vec![(LoadCaseId::new(12), 1.0)],
+            ))
+            .unwrap();
+        model
+            .add_support_definition(SupportDefinition::new(
+                SupportDefinitionId::new(14),
+                "FIXED",
+                Restraints::fixed(),
+            ))
+            .unwrap();
+        for node in [1, 3] {
+            model
+                .add_support(Support::new(NodeId::new(node), SupportDefinitionId::new(14)))
+                .unwrap();
+        }
+        model.apply_supports().unwrap();
+
+        let report =
+            AnalysisReport::assemble(&model, CombinationId::new(13)).expect("two frames solve");
+        assert_eq!(report.parts().len(), 2);
+        assert_eq!(report.stats().parts(), 2);
+        assert_eq!(report.parts()[0].nodes(), &[NodeId::new(2)]);
+        assert_eq!(report.parts()[1].nodes(), &[NodeId::new(4)]);
+        let stiffness = 210_000_000.0 * 8.356e-5;
+        let tip2 = report.node(NodeId::new(2)).expect("tip of first frame");
+        let tip4 = report.node(NodeId::new(4)).expect("tip of second frame");
+        assert!((tip2.displacement[2] + 1.0 * 8.0 / (3.0 * stiffness)).abs() < 1.0e-12);
+        assert!((tip4.displacement[2] + 2.0 * 8.0 / (3.0 * stiffness)).abs() < 1.0e-12);
+        assert!(report
+            .diagnostics()
+            .iter()
+            .any(|d| d.message().contains("2 connected parts")));
     }
 
     #[test]

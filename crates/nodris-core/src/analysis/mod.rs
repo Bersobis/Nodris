@@ -24,6 +24,7 @@ mod buckling;
 mod diagnostic;
 mod envelope;
 mod loads;
+mod parts;
 mod modal;
 mod p_delta;
 mod provenance;
@@ -32,7 +33,7 @@ mod report;
 pub use assemble::{
     add_geometric, assemble_geometric, assemble_stiffness, bandwidth_of, internal_forces,
     reactions, solve, solve_timed, BuildError, ElementInstance, ElementSet, EquationMap,
-    SolveFailure, SolveStats, Solver, StiffnessMatrix, TieKind, TieRows,
+    SolveChoice, SolveFailure, SolveStats, Solver, StiffnessMatrix, TieKind, TieRows,
 };
 pub use buckling::{
     analyze_buckling, BucklingError, BucklingMode, BucklingOptions, BucklingReport,
@@ -43,4 +44,5 @@ pub use loads::{LoadError, LoadPlan};
 pub use modal::{natural_modes, ModalError, Mode};
 pub use p_delta::{p_delta, PDelta, PDeltaError, PDeltaResult};
 pub use provenance::{Method, Provenance};
+pub use parts::{parts_of, SolvePart};
 pub use report::{AnalysisReport, MemberResult, NodeResult, ReportError, ShellResult};

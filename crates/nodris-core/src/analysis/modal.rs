@@ -69,6 +69,7 @@ impl From<SolveFailure> for ModalError {
             // panicked on.
             SolveFailure::Length { .. } => Self::NoFreeEquations,
             SolveFailure::Solve(error) => Self::Solve(error),
+            SolveFailure::Part { source, .. } => Self::Solve(source),
         }
     }
 }
