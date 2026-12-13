@@ -1289,10 +1289,10 @@ fn solve_in_parts(
                 _ => {}
             }
             any_sparse = true;
-            for (slot, ordering) in sums.iter_mut().zip([
-                Ordering::MinimumDegree,
-                Ordering::NestedDissection,
-            ]) {
+            for (slot, ordering) in sums
+                .iter_mut()
+                .zip([Ordering::MinimumDegree, Ordering::NestedDissection])
+            {
                 *slot = match (*slot, choice.stored_by(ordering)) {
                     (Some(sum), Some(part_count)) => Some(sum.saturating_add(part_count)),
                     _ => None,
@@ -1320,23 +1320,16 @@ fn remap_error(error: SolveError, part: &crate::analysis::parts::SolvePart) -> S
         SolveError::Singular { equation } => SolveError::Singular {
             equation: global(equation),
         },
-        SolveError::NotPositiveDefinite { equation } => {
-            SolveError::NotPositiveDefinite {
-                equation: global(equation),
-            }
+        SolveError::NotPositiveDefinite { equation } => SolveError::NotPositiveDefinite {
+            equation: global(equation),
         },
         SolveError::NotFinite { equation } => SolveError::NotFinite {
             equation: global(equation),
         },
-        SolveError::NonFiniteRightHandSide { equation } => {
-            SolveError::NonFiniteRightHandSide {
-                equation: global(equation),
-            }
-        }
-        SolveError::ResidualTooLarge {
-            equation,
-            residual,
-        } => SolveError::ResidualTooLarge {
+        SolveError::NonFiniteRightHandSide { equation } => SolveError::NonFiniteRightHandSide {
+            equation: global(equation),
+        },
+        SolveError::ResidualTooLarge { equation, residual } => SolveError::ResidualTooLarge {
             equation: global(equation),
             residual,
         },
@@ -2096,12 +2089,11 @@ mod tests {
         assert_eq!(parts[1].nodes(), &[NodeId::new(4)]);
 
         let mut load = vec![0.0; set.dof_count()];
-        load[1 * DOF_PER_NODE + 2] = -1.0;
+        load[DOF_PER_NODE + 2] = -1.0;
         load[3 * DOF_PER_NODE + 2] = -2.0;
-        let displacement =
-            solve(&set, assemble_stiffness(&set), &load).expect("both frames solve");
+        let displacement = solve(&set, assemble_stiffness(&set), &load).expect("both frames solve");
         let stiffness = 210_000_000.0 * 8.356e-5;
-        for (tip_dof, force) in [(1 * DOF_PER_NODE + 2, 1.0), (3 * DOF_PER_NODE + 2, 2.0)] {
+        for (tip_dof, force) in [(DOF_PER_NODE + 2, 1.0), (3 * DOF_PER_NODE + 2, 2.0)] {
             let expected = force * 2.0_f64.powi(3) / (3.0 * stiffness);
             assert!(
                 (displacement[tip_dof] + expected).abs() < 1.0e-9 * expected,
@@ -2121,8 +2113,7 @@ mod tests {
 
         let mut load = vec![0.0; set.dof_count()];
         load[DOF_PER_NODE] = 100.0;
-        let displacement =
-            solve(&set, assemble_stiffness(&set), &load).expect("one bar solves");
+        let displacement = solve(&set, assemble_stiffness(&set), &load).expect("one bar solves");
         let axial = 210_000_000.0 * 5.38e-3 / 2.0;
         let expected = 100.0 / axial;
         assert!(
@@ -2141,10 +2132,9 @@ mod tests {
         assert_eq!(parts[1].nodes(), &[NodeId::new(3), NodeId::new(4)]);
 
         let mut load = vec![0.0; set.dof_count()];
-        load[1 * DOF_PER_NODE + 2] = -1.0;
-        let failure = solve(&set, assemble_stiffness(&set), &load)
-            .err()
-            .expect("the floating part fails");
+        load[DOF_PER_NODE + 2] = -1.0;
+        let failure =
+            solve(&set, assemble_stiffness(&set), &load).expect_err("the floating part fails");
         match failure {
             SolveFailure::Part { nodes, .. } => {
                 assert_eq!(nodes, vec![NodeId::new(3), NodeId::new(4)]);

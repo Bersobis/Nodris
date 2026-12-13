@@ -24,9 +24,9 @@ mod buckling;
 mod diagnostic;
 mod envelope;
 mod loads;
-mod parts;
 mod modal;
 mod p_delta;
+mod parts;
 mod provenance;
 mod report;
 
@@ -43,6 +43,6 @@ pub use envelope::{governing, EnvelopePolicy, ResultComponent};
 pub use loads::{LoadError, LoadPlan};
 pub use modal::{natural_modes, ModalError, Mode};
 pub use p_delta::{p_delta, PDelta, PDeltaError, PDeltaResult};
-pub use provenance::{Method, Provenance};
 pub use parts::{parts_of, SolvePart};
+pub use provenance::{Method, Provenance};
 pub use report::{AnalysisReport, MemberResult, NodeResult, ReportError, ShellResult};

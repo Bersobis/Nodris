@@ -68,14 +68,31 @@ with the solution and guarantees:
 A successful solve therefore returns finite values whose backward residual is
 within the named threshold. A non-finite load cannot put NaNs into a result.
 
+### Connected parts
+
+Before the factorisation, union-find over the element couplings splits the
+equations into connected parts. Each part is solved on its own, with the same
+banded or sparse choice a system of that size would make. The parts have no
+coupling between them, so solving apart changes no answer. `SolveStats::parts`
+reports the count and `AnalysisReport::parts` reports the joints of each part.
+A part that cannot be solved fails with `SolveFailure::Part`, which names the
+joints of that part. A floating part is not repaired: the user adds the
+support or the tie.
+
 ### Sparse path
 
 [`SparseMatrix`](../crates/nodris-core/src/math/sparse.rs) stores one entry
-per written symmetric pair and factors by full-row elimination in a
-minimum-degree numbering. It keeps the same input contract and the same
-typed failures as the banded path, with the equation in the original
-numbering. `SparseLdlt::stored` counts factor entries excluding the diagonal,
-so a wide band compares against a small number, not against zero entries.
+per written symmetric pair and factors by full-row elimination in a chosen
+elimination order. Nested dissection cuts a part with a level set from a far
+node, narrowed to the nodes that join both sides. The factor evaluates minimum
+degree and nested dissection, counts the entries each one needs in the same
+pass that orders, and keeps the smaller; `SparseLdlt::stored`
+reports the chosen count and `SparseLdlt::stored_by` both counts. The choice
+is by measured fill, never by a model name. It keeps the same input contract,
+the same typed failures and the same residual check as the banded path, with
+the equation in the original numbering. `SparseLdlt::stored` counts factor
+entries excluding the diagonal, so a wide band compares against a small number,
+not against zero entries.
 
 ### Verification evidence
 

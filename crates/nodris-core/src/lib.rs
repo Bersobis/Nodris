@@ -36,12 +36,12 @@ pub mod units;
 pub use analysis::{
     add_geometric, analyze_buckling, assemble_geometric, assemble_stiffness, bandwidth_of,
     classify, governing, internal_forces, natural_modes, p_delta, parts_of, reactions, solve,
-    solve_timed,
-    AnalysisReport, BucklingError, BucklingMode, BucklingOptions, BucklingReport, BuildError,
-    Diagnostic, DiagnosticClass, DiagnosticSeverity, ElementInstance, ElementSet, EnvelopePolicy,
-    EquationMap, LoadError, LoadPlan, MemberResult, Method, ModalError, Mode, NodeResult, PDelta,
-    PDeltaError, PDeltaResult, Provenance, ReportError, ResultComponent, ShellResult, SolveChoice,
-    SolveFailure, SolvePart, SolveStats, Solver, StiffnessMatrix, TieKind, TieRows,
+    solve_timed, AnalysisReport, BucklingError, BucklingMode, BucklingOptions, BucklingReport,
+    BuildError, Diagnostic, DiagnosticClass, DiagnosticSeverity, ElementInstance, ElementSet,
+    EnvelopePolicy, EquationMap, LoadError, LoadPlan, MemberResult, Method, ModalError, Mode,
+    NodeResult, PDelta, PDeltaError, PDeltaResult, Provenance, ReportError, ResultComponent,
+    ShellResult, SolveChoice, SolveFailure, SolvePart, SolveStats, Solver, StiffnessMatrix,
+    TieKind, TieRows,
 };
 pub use element::{
     end_forces, local_axes, local_frame_stiffness, member_dofs, node_dofs, to_global, Element,

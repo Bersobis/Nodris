@@ -435,7 +435,10 @@ mod tests {
             .unwrap();
         for node in [1, 3] {
             model
-                .add_support(Support::new(NodeId::new(node), SupportDefinitionId::new(14)))
+                .add_support(Support::new(
+                    NodeId::new(node),
+                    SupportDefinitionId::new(14),
+                ))
                 .unwrap();
         }
         model.apply_supports().unwrap();

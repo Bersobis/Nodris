@@ -37,7 +37,6 @@ impl SolvePart {
     pub fn nodes(&self) -> &[NodeId] {
         &self.nodes
     }
-
 }
 
 /// Union-find over equations. Path halving keeps a root lookup near constant.
