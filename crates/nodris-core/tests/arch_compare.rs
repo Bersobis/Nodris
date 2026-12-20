@@ -90,7 +90,9 @@ fn fixed_fixed_end_moments_match_the_beam_formulas() {
     )
     .unwrap();
 
-    let forces = element.end_forces(&[0.0; 12], Vec3::new(0.0, pressure, 0.0));
+    let forces = element
+        .end_forces(&[0.0; 12], Vec3::new(0.0, pressure, 0.0))
+        .expect("matching displacement length");
     let expected = pressure * length * length / 12.0;
     assert!(
         (forces[5] + expected).abs() <= 1.0e-9 * expected,
@@ -153,7 +155,9 @@ fn a_two_bar_truss_matches_the_method_of_joints() {
     d[7] = rhs[1];
     let axial_expected = -load / (2.0 * (apex_y / length));
     for bar in [&left, &right] {
-        let forces = bar.end_forces(&d, Vec3::ZERO);
+        let forces = bar
+            .end_forces(&d, Vec3::ZERO)
+            .expect("matching displacement length");
         assert!(
             (forces[6] - axial_expected).abs() <= 1.0e-8 * axial_expected.abs(),
             "axial force {}, method of joints {axial_expected}",

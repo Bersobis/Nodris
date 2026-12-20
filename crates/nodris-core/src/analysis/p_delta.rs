@@ -184,7 +184,9 @@ pub(crate) fn initial_stresses(
                         .element_load(source)
                         .map(|global| element.axes().mul_vec(global))
                         .unwrap_or(crate::math::Vec3::ZERO);
-                    let forces = element.end_forces(&local, distributed);
+                    let forces = element
+                        .end_forces(&local, distributed)
+                        .unwrap_or_default();
                     // `end_forces` is the internal force vector `k·d − q`, so
                     // its first entry is minus the axial force at the start
                     // node. Negating it gives the tension-positive value the

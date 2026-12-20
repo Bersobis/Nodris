@@ -18,9 +18,10 @@
 //!
 //! * membrane forces `n11`, `n22` and `n12` are positive in tension, per unit
 //!   width;
-//! * bending moments `m11`, `m22` and `m12` are positive when they put the
-//!   positive 3 face in tension;
-//! * a pressure acts on the positive 3 face.
+//! * bending moments `m11`, `m22` and `m12` are positive when they compress
+//!   the positive 3 face and put the negative 3 face in tension;
+//! * a surface load `q` is in local axes, so `q.z > 0` points along the
+//!   positive 3 axis.
 
 use super::{Element, ElementError, InitialStress, ShellForces, DOF_PER_NODE};
 use crate::math::{Mat3, Real, Vec3};
@@ -28,6 +29,10 @@ use crate::model::Material;
 
 const GAUSS: [Real; 2] = [-0.577_350_269_189_625_7, 0.577_350_269_189_625_7];
 const SHELL_DOF: usize = 4 * DOF_PER_NODE;
+
+/// How far a normal may lean away from its reference before the joint order is
+/// read as inverted.
+const UPRIGHT_TOLERANCE: Real = 1.0e-6;
 
 /// Local `w` degree of freedom at each joint.
 const TRANSVERSE_DOF: [usize; 4] = [
@@ -37,11 +42,8 @@ const TRANSVERSE_DOF: [usize; 4] = [
     3 * DOF_PER_NODE + 2,
 ];
 
-/// How close the shell normal may sit to the horizontal before the joint
-/// order stops being readable as clockwise or counter-clockwise.
-const UPRIGHT_TOLERANCE: Real = 1.0e-6;
 
-/// A four-node shell element carrying membrane stiffness.
+/// A four-node shell element carrying membrane, bending and shear stiffness.
 #[derive(Clone, Debug)]
 pub struct ShellElement {
     /// Area of the projected quadrilateral.
@@ -71,6 +73,20 @@ impl ShellElement {
         material: &Material,
         node_indices: [usize; 4],
     ) -> Result<Self, ElementError> {
+        Self::new_oriented(positions, thickness, material, node_indices, Some(Vec3::Z))
+    }
+
+    /// Builds a shell with an explicit orientation check.
+    ///
+    /// Pass `Some(ref_normal)` to reject a joint order whose normal opposes
+    /// `ref_normal`, or `None` to accept the winding as given.
+    pub fn new_oriented(
+        positions: [Vec3; 4],
+        thickness: Real,
+        material: &Material,
+        node_indices: [usize; 4],
+        reference_normal: Option<Vec3>,
+    ) -> Result<Self, ElementError> {
         if !(thickness.is_finite() && thickness > 0.0) {
             return Err(ElementError::InvalidThickness { value: thickness });
         }
@@ -85,8 +101,13 @@ impl ShellElement {
         if !poisson.is_finite() || poisson.abs() >= 1.0 {
             return Err(ElementError::InvalidPoissonRatio { value: poisson });
         }
+        if !(material.density.is_finite() && material.density >= 0.0) {
+            return Err(ElementError::InvalidDensity {
+                value: material.density,
+            });
+        }
 
-        let axes = shell_axes(positions)?;
+        let axes = shell_axes(positions, reference_normal)?;
         let centre = (positions[0] + positions[1] + positions[2] + positions[3]) * 0.25;
         let e1 = axes.row(0);
         let e2 = axes.row(1);
@@ -98,19 +119,28 @@ impl ShellElement {
             y[joint] = offset.dot(Vec3::new(e2[0], e2[1], e2[2]));
         }
 
-        // A counter-clockwise quad has a positive Jacobian at every Gauss
-        // point. This rejects a clockwise or crossed joint order.
+        // A convex quad keeps a positive Jacobian at its corners and Gauss
+        // points. Checking both rejects a concave or crossed joint order.
         let mut projected_area = 0.0;
         for &xi in &GAUSS {
             for &eta in &GAUSS {
                 let geometry = Geometry::at(&x, &y, xi, eta);
-                if geometry.det < 0.0 {
-                    return Err(ElementError::ClockwiseOrdering);
-                }
+                check_jacobian(geometry.det)?;
                 projected_area += geometry.det;
             }
         }
-        if projected_area <= 1.0e-12 {
+        for (xi, eta) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let geometry = Geometry::at(&x, &y, xi, eta);
+            check_jacobian(geometry.det)?;
+        }
+        let scale_sq = x
+            .iter()
+            .zip(&y)
+            .map(|(xi, yi)| xi * xi + yi * yi)
+            .fold(0.0_f64, |peak, value| peak.max(value));
+        if !(projected_area.is_finite() && scale_sq.is_finite() && scale_sq > 0.0)
+            || projected_area <= 1.0e-12 * scale_sq
+        {
             return Err(ElementError::DegenerateArea);
         }
 
@@ -152,7 +182,7 @@ impl ShellElement {
             for component in 0..3 {
                 mass[joint * DOF_PER_NODE + component] = total_mass * 0.25;
             }
-            for component in 3..6 {
+            for component in 3..5 {
                 mass[joint * DOF_PER_NODE + component] = rotary;
             }
         }
@@ -192,6 +222,9 @@ impl ShellElement {
     pub fn forces_at(&self, d_global: &[Real], xi: Real, eta: Real) -> ShellForces {
         let d = self.to_local(d_global);
         let geometry = Geometry::at(&self.x, &self.y, xi, eta);
+        if !geometry.det.is_finite() || geometry.det <= 0.0 {
+            return ShellForces::default();
+        }
         let strain = b_times_d(&membrane_b(&geometry), &d);
         let membrane = mat_vec(&self.dm, &strain);
         let curvature = b_times_d(&bending_b(&geometry), &d);
@@ -221,6 +254,9 @@ impl ShellElement {
         stress: InitialStress,
     ) -> [Real; SHELL_DOF * SHELL_DOF] {
         let mut local = [0.0; SHELL_DOF * SHELL_DOF];
+        if !stress.nx.is_finite() || !stress.ny.is_finite() || !stress.nxy.is_finite() {
+            return local;
+        }
         if stress.nx == 0.0 && stress.ny == 0.0 && stress.nxy == 0.0 {
             return local;
         }
@@ -322,7 +358,13 @@ impl Element for ShellElement {
         self.consistent_load(q).to_vec()
     }
 
-    fn end_forces(&self, d: &[Real], q: Vec3) -> Vec<Real> {
+    fn end_forces(&self, d: &[Real], q: Vec3) -> Result<Vec<Real>, ElementError> {
+        if d.len() != SHELL_DOF {
+            return Err(ElementError::DisplacementLength {
+                expected: SHELL_DOF,
+                count: d.len(),
+            });
+        }
         let d_local = self.to_local(d);
         // The stiffness acts in local axes, so the load subtracted from it has
         // to be local too. `consistent_load` is the global form, for assembly.
@@ -337,7 +379,7 @@ impl Element for ShellElement {
                 .sum();
             forces[row] = stress - load[row];
         }
-        forces.to_vec()
+        Ok(forces.to_vec())
     }
 
     fn length(&self) -> Real {
@@ -353,6 +395,9 @@ impl Element for ShellElement {
     }
 
     fn geometric_stiffness(&self, stress: InitialStress) -> Option<Vec<Real>> {
+        if !stress.nx.is_finite() || !stress.ny.is_finite() || !stress.nxy.is_finite() {
+            return None;
+        }
         Some(self.geometric_stiffness_matrix(stress).to_vec())
     }
 }
@@ -361,16 +406,28 @@ impl Element for ShellElement {
 ///
 /// The normal comes from Newell's polygon normal, which averages the corner
 /// triangles and so tolerates a mildly warped quad. A listing that runs
-/// clockwise about global Z is rejected rather than mirrored, because a
-/// mirrored shell takes pressure on the wrong face.
-fn shell_axes(positions: [Vec3; 4]) -> Result<Mat3, ElementError> {
+/// opposite to `reference_normal` is rejected rather than mirrored, because a
+/// mirrored shell takes local loads on the wrong face.
+fn shell_axes(positions: [Vec3; 4], reference_normal: Option<Vec3>) -> Result<Mat3, ElementError> {
+    let centre = (positions[0] + positions[1] + positions[2] + positions[3]) * 0.25;
+    let relative = positions.map(|point| point - centre);
     let mut normal = Vec3::ZERO;
     for joint in 0..4 {
-        normal = normal + positions[joint].cross(positions[(joint + 1) % 4]);
+        normal = normal + relative[joint].cross(relative[(joint + 1) % 4]);
     }
     let normal = normal.normalized().ok_or(ElementError::DegenerateArea)?;
-    if normal.dot(Vec3::Z) < -UPRIGHT_TOLERANCE {
-        return Err(ElementError::ClockwiseOrdering);
+    let scale = relative
+        .iter()
+        .map(|point| point.norm())
+        .fold(0.0_f64, |peak, value| peak.max(value));
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err(ElementError::DegenerateArea);
+    }
+    if let Some(reference) = reference_normal {
+        let unit_ref = reference.normalized().ok_or(ElementError::DegenerateArea)?;
+        if normal.dot(unit_ref) < -UPRIGHT_TOLERANCE {
+            return Err(ElementError::ClockwiseOrdering);
+        }
     }
 
     let mut e1 = Vec3::ZERO;
@@ -381,7 +438,7 @@ fn shell_axes(positions: [Vec3; 4]) -> Result<Mat3, ElementError> {
         positions[0] - positions[3],
     ] {
         let projected = edge - normal * edge.dot(normal);
-        if projected.norm() > 1.0e-12 {
+        if projected.norm() > 1.0e-12 * scale {
             e1 = projected.normalized().ok_or(ElementError::DegenerateArea)?;
             break;
         }
@@ -395,6 +452,17 @@ fn shell_axes(positions: [Vec3; 4]) -> Result<Mat3, ElementError> {
         e2.to_array(),
         normal.to_array(),
     ]))
+}
+
+fn check_jacobian(det: Real) -> Result<(), ElementError> {
+    if !det.is_finite() || det <= 0.0 {
+        return Err(if det.is_finite() && det < 0.0 {
+            ElementError::ClockwiseOrdering
+        } else {
+            ElementError::DegenerateArea
+        });
+    }
+    Ok(())
 }
 
 /// Bilinear shape-function values and geometry at one natural point.
@@ -437,7 +505,11 @@ impl Geometry {
             y_eta += deta[joint] * y[joint];
         }
         let det = x_xi * y_eta - y_xi * x_eta;
-        let inverse = if det.abs() > 1.0e-30 { 1.0 / det } else { 0.0 };
+        let inverse = if det.is_finite() && det.abs() > 1.0e-30 {
+            1.0 / det
+        } else {
+            0.0
+        };
 
         let mut dx = [0.0; 4];
         let mut dy = [0.0; 4];
@@ -526,7 +598,11 @@ fn shear_b(
     let left = natural_shear_b(&Geometry::at(x, y, -1.0, 0.0), false);
     let right = natural_shear_b(&Geometry::at(x, y, 1.0, 0.0), false);
 
-    let inverse = 1.0 / geometry.det;
+    let inverse = if geometry.det.is_finite() && geometry.det.abs() > 1.0e-30 {
+        1.0 / geometry.det
+    } else {
+        0.0
+    };
     let mut b = [[0.0; SHELL_DOF]; 2];
     for dof in 0..SHELL_DOF {
         let natural_xi = 0.5 * (1.0 - eta) * bottom[dof] + 0.5 * (1.0 + eta) * top[dof];
@@ -699,7 +775,9 @@ mod tests {
         let element = shell(positions);
         let q = Vec3::new(0.0, 0.0, -1.0);
         let held = [0.0; SHELL_DOF];
-        let forces = element.end_forces(&held, q);
+        let forces = element
+            .end_forces(&held, q)
+            .expect("matching displacement length");
 
         // A 2 by 2 square, so the applied resultant is 4·q.
         let mut total = Vec3::ZERO;
@@ -745,7 +823,9 @@ mod tests {
         let positions = rectangle(width, height);
         let element = shell(positions);
         let d = uniaxial_field(&positions, strain);
-        let forces = element.end_forces(&d, Vec3::ZERO);
+        let forces = element
+            .end_forces(&d, Vec3::ZERO)
+            .expect("matching displacement length");
 
         let resultant = MODULUS * THICKNESS * strain * height / 2.0;
         assert!((forces[DOF_PER_NODE] - resultant).abs() < 1.0e-9 * resultant);
@@ -763,7 +843,9 @@ mod tests {
             d[joint * DOF_PER_NODE] = 1.5;
             d[joint * DOF_PER_NODE + 1] = -0.5;
         }
-        let forces = element.end_forces(&d, Vec3::ZERO);
+        let forces = element
+            .end_forces(&d, Vec3::ZERO)
+            .expect("matching displacement length");
         let allowed = 1.0e-9 * largest_stiffness(&element);
         for force in forces {
             assert!(force.abs() < allowed, "rigid force {force}");
@@ -777,6 +859,74 @@ mod tests {
         assert!(matches!(
             ShellElement::new(clockwise, THICKNESS, &material(), [0, 1, 2, 3]),
             Err(ElementError::ClockwiseOrdering)
+        ));
+    }
+
+    #[test]
+    fn downward_and_slightly_tipped_vertical_shells_accept_explicit_orientation() {
+        let positions = rectangle(3.0, 2.0);
+        let downward = [positions[0], positions[3], positions[2], positions[1]];
+        assert!(matches!(
+            ShellElement::new(downward, THICKNESS, &material(), [0, 1, 2, 3]),
+            Err(ElementError::ClockwiseOrdering)
+        ));
+        let soffit = ShellElement::new_oriented(
+            downward,
+            THICKNESS,
+            &material(),
+            [0, 1, 2, 3],
+            Some(Vec3::new(0.0, 0.0, -1.0)),
+        )
+        .expect("a downward-facing soffit matches its reference normal");
+        assert!(soffit.axes().row(2)[2] < -0.999);
+
+        let tilt = 1.0e-3;
+        let wall = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(tilt, 2.0, 2.0),
+            Vec3::new(tilt, 0.0, 2.0),
+        ];
+        assert!(matches!(
+            ShellElement::new(wall, THICKNESS, &material(), [0, 1, 2, 3]),
+            Err(ElementError::ClockwiseOrdering)
+        ));
+        assert!(ShellElement::new_oriented(
+            wall,
+            THICKNESS,
+            &material(),
+            [0, 1, 2, 3],
+            Some(Vec3::X),
+        )
+        .is_ok());
+        assert!(
+            ShellElement::new_oriented(wall, THICKNESS, &material(), [0, 1, 2, 3], None).is_ok()
+        );
+    }
+
+    #[test]
+    fn a_concave_quad_and_bad_density_are_rejected() {
+        let concave = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(0.95, 0.95, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ];
+        assert!(matches!(
+            ShellElement::new(concave, THICKNESS, &material(), [0, 1, 2, 3]),
+            Err(ElementError::ClockwiseOrdering)
+        ));
+
+        let mut bad_density = material();
+        bad_density.density = -1.0;
+        assert!(matches!(
+            ShellElement::new(rectangle(3.0, 2.0), THICKNESS, &bad_density, [0, 1, 2, 3]),
+            Err(ElementError::InvalidDensity { .. })
+        ));
+        bad_density.density = f64::NAN;
+        assert!(matches!(
+            ShellElement::new(rectangle(3.0, 2.0), THICKNESS, &bad_density, [0, 1, 2, 3]),
+            Err(ElementError::InvalidDensity { .. })
         ));
     }
 
@@ -802,6 +952,18 @@ mod tests {
             ShellElement::new(positions, THICKNESS, &stiff, [0, 1, 2, 3]),
             Err(ElementError::InvalidPoissonRatio { .. })
         ));
+    }
+
+    #[test]
+    fn the_drilling_rotation_carries_no_mass() {
+        let element = shell(rectangle(3.0, 2.0));
+        let mass = element.lumped_mass();
+        for joint in 0..4 {
+            let base = joint * DOF_PER_NODE;
+            assert!(mass[base + 3] > 0.0);
+            assert!(mass[base + 4] > 0.0);
+            assert_eq!(mass[base + 5], 0.0);
+        }
     }
 
     #[test]
@@ -984,5 +1146,58 @@ mod tests {
         let direct = element.geometric_stiffness_matrix(stress);
         assert_eq!(through_trait.len(), SHELL_DOF * SHELL_DOF);
         assert_eq!(through_trait.as_slice(), direct.as_slice());
+    }
+
+    #[test]
+    fn a_shell_far_from_the_origin_keeps_its_normal() {
+        let offset = Vec3::new(1.0e8, -1.0e8, 0.0);
+        let shifted = rectangle(2.0, 1.0).map(|point| point + offset);
+        let element = shell(shifted);
+        assert!((element.axes().row(2)[2] - 1.0).abs() < 1.0e-9);
+        assert!((element.area() - 2.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn forces_at_degenerate_point_returns_default() {
+        // Valid convex trapezoid: det(J) = 0.375 - 0.125 * eta (> 0 on [-1, 1]²),
+        // becoming -0.125 at eta = 4.0.
+        let trapezoid = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(1.5, 1.0, 0.0),
+            Vec3::new(0.5, 1.0, 0.0),
+        ];
+        let element = shell(trapezoid);
+        let forces = element.forces_at(&[1.0; SHELL_DOF], 0.0, 4.0);
+        assert_eq!(forces, ShellForces::default());
+    }
+
+    #[test]
+    fn end_forces_rejects_wrong_displacement_length() {
+        let element = shell(rectangle(3.0, 2.0));
+        assert!(matches!(
+            element.end_forces(&[0.0; SHELL_DOF - 1], Vec3::ZERO),
+            Err(ElementError::DisplacementLength { .. })
+        ));
+    }
+
+    #[test]
+    fn non_finite_initial_stress_is_rejected() {
+        let element = shell(rectangle(3.0, 2.0));
+        let formulation: &dyn Element = &element;
+        for stress in [
+            InitialStress::membrane(f64::NAN, 0.0, 0.0),
+            InitialStress::membrane(0.0, f64::NAN, 0.0),
+            InitialStress::membrane(0.0, 0.0, f64::NAN),
+            InitialStress::membrane(f64::INFINITY, 0.0, 0.0),
+            InitialStress::membrane(0.0, f64::NEG_INFINITY, 0.0),
+            InitialStress::membrane(0.0, 0.0, f64::INFINITY),
+        ] {
+            assert!(formulation.geometric_stiffness(stress).is_none());
+            assert!(element
+                .geometric_stiffness_matrix(stress)
+                .iter()
+                .all(|value| value.is_finite()));
+        }
     }
 }

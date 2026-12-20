@@ -48,6 +48,23 @@ pub fn local_frame_stiffness(
     let rot_y = 4.0 * eiy / length;
     let cross_y = 2.0 * eiy / length;
 
+    for (name, value) in [
+        ("EA/L", axial),
+        ("GJ/L", torsion),
+        ("12EIz/L^3", shear_z),
+        ("6EIz/L^2", couple_z),
+        ("4EIz/L", rot_z),
+        ("2EIz/L", cross_z),
+        ("12EIy/L^3", shear_y),
+        ("6EIy/L^2", couple_y),
+        ("4EIy/L", rot_y),
+        ("2EIy/L", cross_y),
+    ] {
+        if !(value.is_finite() && value > 0.0) {
+            return Err(ElementError::InvalidRigidity { name, value });
+        }
+    }
+
     let mut k = [[0.0; FRAME_DOF]; FRAME_DOF];
 
     k[0][0] = axial;
@@ -281,12 +298,17 @@ impl FrameElement {
                 value: material.density,
             });
         }
-        let denominator = 2.0 * (1.0 + material.poisson_ratio);
-        if !denominator.is_finite() || denominator <= 0.0 {
-            return Err(ElementError::InvalidPoissonRatio {
-                value: material.poisson_ratio,
+        if !(material.elastic_modulus.is_finite() && material.elastic_modulus > 0.0) {
+            return Err(ElementError::InvalidRigidity {
+                name: "E",
+                value: material.elastic_modulus,
             });
         }
+        let poisson = material.poisson_ratio;
+        if !poisson.is_finite() || poisson <= -1.0 || poisson >= 0.5 {
+            return Err(ElementError::InvalidPoissonRatio { value: poisson });
+        }
+        let denominator = 2.0 * (1.0 + poisson);
         let shear_modulus = material.elastic_modulus / denominator;
         if !(shear_modulus.is_finite() && shear_modulus > 0.0) {
             return Err(ElementError::InvalidPoissonRatio {
@@ -294,18 +316,40 @@ impl FrameElement {
             });
         }
 
+        for (name, value) in [
+            ("A", section.area),
+            ("Iy", section.inertia_y),
+            ("Iz", section.inertia_z),
+            ("J", section.torsion_constant),
+        ] {
+            if !(value.is_finite() && value > 0.0) {
+                return Err(ElementError::InvalidRigidity { name, value });
+            }
+        }
         let ea = material.elastic_modulus * section.area;
         let eiy = material.elastic_modulus * section.inertia_y;
         let eiz = material.elastic_modulus * section.inertia_z;
         let gj = shear_modulus * section.torsion_constant;
         let k_local = local_frame_stiffness(ea, eiy, eiz, gj, length)?;
         let transformed = to_global(&axes, &k_local);
-        let k_global = transformed
+        let k_global: [Real; FRAME_DOF * FRAME_DOF] = transformed
             .into_iter()
             .flat_map(|row| row.into_iter())
             .collect::<Vec<_>>()
             .try_into()
             .expect("a 12 by 12 matrix has 144 entries");
+        if !k_global.iter().all(|entry| entry.is_finite()) {
+            return Err(ElementError::InvalidRigidity {
+                name: "k_global",
+                value: f64::INFINITY,
+            });
+        }
+        let mass = super::member_lumped_mass(material.density, section, length, true);
+        if !mass.iter().all(|entry| entry.is_finite()) {
+            return Err(ElementError::InvalidDensity {
+                value: material.density,
+            });
+        }
 
         Ok(Self {
             length,
@@ -313,7 +357,7 @@ impl FrameElement {
             k_local,
             k_global,
             dofs: member_dofs(start, end),
-            mass: super::member_lumped_mass(material.density, section, length, true),
+            mass,
             ea_over_l: ea / length,
         })
     }
@@ -346,11 +390,16 @@ impl Element for FrameElement {
         force_to_global(&self.axes, &local_equivalent_load(q, self.length)).to_vec()
     }
 
-    fn end_forces(&self, d: &[Real], q: Vec3) -> Vec<Real> {
-        assert_eq!(d.len(), FRAME_DOF, "frame end forces expect 12 global DOFs");
+    fn end_forces(&self, d: &[Real], q: Vec3) -> Result<Vec<Real>, ElementError> {
+        if d.len() != FRAME_DOF {
+            return Err(ElementError::DisplacementLength {
+                expected: FRAME_DOF,
+                count: d.len(),
+            });
+        }
         let mut global = [0.0; FRAME_DOF];
         global.copy_from_slice(d);
-        end_forces(&self.k_local, &self.axes, &global, q, self.length).to_vec()
+        Ok(end_forces(&self.k_local, &self.axes, &global, q, self.length).to_vec())
     }
 
     fn length(&self) -> Real {
@@ -364,13 +413,19 @@ impl Element for FrameElement {
     fn geometric_stiffness(&self, stress: InitialStress) -> Option<Vec<Real>> {
         // Membrane resultants belong to shells and patches. A frame reads
         // only the axial force, and always has a matrix to contribute.
+        if !stress.axial.is_finite() {
+            return None;
+        }
         let local = local_geometric_stiffness(stress.axial, self.length);
-        Some(
-            to_global(&self.axes, &local)
-                .into_iter()
-                .flatten()
-                .collect(),
-        )
+        let global: Vec<Real> = to_global(&self.axes, &local)
+            .into_iter()
+            .flatten()
+            .collect();
+        if global.iter().all(|value| value.is_finite()) {
+            Some(global)
+        } else {
+            None
+        }
     }
 }
 
@@ -629,7 +684,9 @@ mod tests {
         assert!((element.local_stiffness()[0][0] - 1.05e6).abs() < 1.0);
         assert!((element.ea_over_l() - 1.05e6).abs() < 1.0);
         assert_eq!(formulation.equivalent_load(Vec3::Y)[1], 1.0);
-        let forces = formulation.end_forces(&[0.0; FRAME_DOF], Vec3::Y);
+        let forces = formulation
+            .end_forces(&[0.0; FRAME_DOF], Vec3::Y)
+            .expect("matching displacement length");
         assert!((forces[1] + 1.0).abs() < 1.0e-9);
     }
 
@@ -776,6 +833,123 @@ mod tests {
                 1,
             ),
             Err(ElementError::InvalidDensity { .. })
+        ));
+    }
+
+    #[test]
+    fn negative_factors_overflow_and_bad_displacements_are_rejected() {
+        let mut negative_modulus = material();
+        negative_modulus.elastic_modulus = -210_000_000.0;
+        let mut negative_area = section();
+        negative_area.area = -0.01;
+        assert!(matches!(
+            FrameElement::new(
+                Vec3::ZERO,
+                Vec3::new(2.0, 0.0, 0.0),
+                0.0,
+                &negative_modulus,
+                &section(),
+                0,
+                1,
+            ),
+            Err(ElementError::InvalidRigidity { name: "E", .. })
+        ));
+        assert!(matches!(
+            FrameElement::new(
+                Vec3::ZERO,
+                Vec3::new(2.0, 0.0, 0.0),
+                0.0,
+                &material(),
+                &negative_area,
+                0,
+                1,
+            ),
+            Err(ElementError::InvalidRigidity { name: "A", .. })
+        ));
+        assert!(matches!(
+            FrameElement::new(
+                Vec3::ZERO,
+                Vec3::new(2.0, 0.0, 0.0),
+                0.0,
+                &negative_modulus,
+                &negative_area,
+                0,
+                1,
+            ),
+            Err(ElementError::InvalidRigidity { name: "E", .. })
+        ));
+
+        let tiny = FrameElement::new(
+            Vec3::ZERO,
+            Vec3::new(1.0e-150, 0.0, 0.0),
+            0.0,
+            &material(),
+            &section(),
+            0,
+            1,
+        );
+        assert!(matches!(
+            tiny,
+            Err(ElementError::InvalidRigidity { .. })
+        ));
+
+        let element = FrameElement::new(
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 0.0),
+            0.0,
+            &material(),
+            &section(),
+            0,
+            1,
+        )
+        .unwrap();
+        assert!(matches!(
+            element.end_forces(&[0.0; FRAME_DOF - 1], Vec3::ZERO),
+            Err(ElementError::DisplacementLength {
+                expected: FRAME_DOF,
+                count: 11
+            })
+        ));
+        assert!(element
+            .geometric_stiffness(InitialStress::axial(f64::NAN))
+            .is_none());
+        assert!(element
+            .geometric_stiffness(InitialStress::axial(f64::INFINITY))
+            .is_none());
+    }
+
+    #[test]
+    fn extreme_length_and_unphysical_poisson_are_rejected() {
+        let section = section();
+        let mut bad_poisson = material();
+        for nu in [0.5, 1.0, 100.0, -1.0, f64::NAN] {
+            bad_poisson.poisson_ratio = nu;
+            assert!(matches!(
+                FrameElement::new(
+                    Vec3::ZERO,
+                    Vec3::new(2.0, 0.0, 0.0),
+                    0.0,
+                    &bad_poisson,
+                    &section,
+                    0,
+                    1,
+                ),
+                Err(ElementError::InvalidPoissonRatio { .. })
+            ));
+        }
+
+        // length^3 overflows to inf; 12*E*I / inf underflows silently to 0.0
+        assert!(matches!(
+            FrameElement::new(
+                Vec3::ZERO,
+                Vec3::new(1.0e150, 0.0, 0.0),
+                0.0,
+                &material(),
+                &section,
+                0,
+                1,
+            ),
+            Err(ElementError::InvalidRigidity { .. })
         ));
     }
 }

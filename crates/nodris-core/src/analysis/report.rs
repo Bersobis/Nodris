@@ -30,6 +30,8 @@ pub enum ReportError {
     Load(LoadError),
     /// The reduced system could not be solved.
     Solve(SolveFailure),
+    /// An element could not produce its end forces.
+    Element(crate::element::ElementError),
 }
 
 impl std::fmt::Display for ReportError {
@@ -38,6 +40,7 @@ impl std::fmt::Display for ReportError {
             Self::Build(error) => write!(f, "{error}"),
             Self::Load(error) => write!(f, "{error}"),
             Self::Solve(error) => write!(f, "{error}"),
+            Self::Element(error) => write!(f, "{error}"),
         }
     }
 }
@@ -136,7 +139,9 @@ impl AnalysisReport {
                     if let Some(id) = source.id {
                         members.push(MemberResult {
                             member: MemberId::new(id),
-                            end_forces: element.end_forces(&local, distributed),
+                            end_forces: element
+                                .end_forces(&local, distributed)
+                                .map_err(ReportError::Element)?,
                         });
                     }
                 }
@@ -199,12 +204,12 @@ impl AnalysisReport {
         &self.nodes
     }
 
-    /// One result per member, in model order.
+    /// One result per member element, in model element order.
     pub fn members(&self) -> &[MemberResult] {
         &self.members
     }
 
-    /// One result per area and patch, in model order.
+    /// One result per area or patch element, in model element order.
     pub fn shells(&self) -> &[ShellResult] {
         &self.shells
     }
@@ -217,6 +222,11 @@ impl AnalysisReport {
     /// The result of one member, if it carried a load or took part.
     pub fn member(&self, member: MemberId) -> Option<&MemberResult> {
         self.members.iter().find(|result| result.member == member)
+    }
+
+    /// The result of one area or patch, if it took part.
+    pub fn shell(&self, owner: ObjectRef) -> Option<&ShellResult> {
+        self.shells.iter().find(|result| result.owner == owner)
     }
 }
 
@@ -317,24 +327,28 @@ mod tests {
         // The tip rotation follows from the same closed form.
         let rotation = 1.0 * length.powi(2) / (2.0 * stiffness);
         assert!(
-            (free.displacement[4].abs() - rotation).abs() < 1.0e-9 * rotation,
+            (free.displacement[4] - rotation).abs() < 1.0e-9 * rotation,
             "{free:?}"
         );
 
         // The root carries the load back.
         assert!((root.reaction[2] - 1.0).abs() < 1.0e-9, "{root:?}");
+        assert!(
+            (root.reaction[4] + 1.0 * length).abs() < 1.0e-9,
+            "{root:?}"
+        );
         assert!(free.reaction.iter().all(|value| value.abs() < 1.0e-12));
 
         // The member reports the same shear and moment at its fixed end.
         let member = report.member(MemberId::new(3)).expect("the member");
         assert_eq!(member.end_forces.len(), 2 * DOF_PER_NODE);
         assert!(
-            (member.end_forces[2].abs() - 1.0).abs() < 1.0e-9,
+            (member.end_forces[2] - 1.0).abs() < 1.0e-9,
             "{:?}",
             member.end_forces
         );
         assert!(
-            (member.end_forces[4].abs() - 1.0 * length).abs() < 1.0e-9,
+            (member.end_forces[4] + 1.0 * length).abs() < 1.0e-9,
             "{:?}",
             member.end_forces
         );
@@ -376,6 +390,28 @@ mod tests {
             .provenance()
             .render()
             .starts_with("nodris p-delta"));
+
+        // A third method: buckling of the same cantilever under an added
+        // axial compression, so a third tag is compared and not assumed.
+        let mut compressed = cantilever_model();
+        compressed
+            .add_load(Load::Nodal {
+                case: LoadCaseId::new(4),
+                load: NodalLoad::new(NodeId::new(2), [-1.0, 0.0, 0.0], [0.0; 3]),
+            })
+            .unwrap();
+        let buckling = crate::analysis::analyze_buckling(
+            &compressed,
+            CombinationId::new(5),
+            crate::analysis::BucklingOptions::default(),
+        )
+        .expect("the compressed cantilever has a buckling factor");
+        assert_eq!(buckling.provenance().method(), Method::Buckling);
+        assert_ne!(linear.provenance().method(), buckling.provenance().method());
+        assert_ne!(
+            second_order.provenance().method(),
+            buckling.provenance().method()
+        );
     }
 
     #[test]
@@ -549,8 +585,8 @@ mod tests {
                 knots.clone(),
                 knots,
                 vec![
-                    vec![NodeId::new(1), NodeId::new(2)],
-                    vec![NodeId::new(4), NodeId::new(3)],
+                    vec![NodeId::new(1), NodeId::new(4)],
+                    vec![NodeId::new(2), NodeId::new(3)],
                 ],
             ))
             .unwrap();
@@ -597,9 +633,17 @@ mod tests {
             assert!(value.is_finite(), "{forces:?}");
         }
         // A transverse pressure bends the patch: the bending moment carries it
-        // and the membrane forces stay far smaller.
-        assert!(forces.m11.abs() > 1.0e-6, "{forces:?}");
+        // and the membrane forces stay far smaller. On this coarse single
+        // degree-1 patch the 2 m cantilever gives a hogging moment near
+        // -1 kN·m/m at its centre (the continuum strip value is -0.5), so the
+        // sign and scale both matter.
+        assert!(
+            (forces.m11 + 1.0).abs() < 0.25,
+            "centre moment {forces:?}"
+        );
         assert!(forces.m11.abs() > forces.n11.abs(), "{forces:?}");
+        assert!(forces.m11.abs() > 5.0 * forces.m22.abs(), "{forces:?}");
+        assert!(report.shell(ObjectRef::new(ObjectKind::Patch, 5)).is_some());
         assert!(report.members().is_empty());
     }
 }

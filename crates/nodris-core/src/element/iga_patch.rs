@@ -21,8 +21,9 @@
 //! drilling rotation `θz` carries no stiffness.
 //!
 //! Sign conventions match shell4: membrane resultants are positive in tension,
-//! bending moments are positive when they put the positive 3 face in tension,
-//! and a pressure acts on the positive 3 face.
+//! bending moments are positive when they compress the positive 3 face and put
+//! the negative 3 face in tension, and a positive `q.z` points along the
+//! positive 3 axis.
 
 use super::shell4::plane_stress_matrix;
 use super::{Element, ElementError, InitialStress, ShellForces, DOF_PER_NODE};
@@ -75,6 +76,11 @@ impl IgaPatchElement {
         if !poisson.is_finite() || poisson.abs() >= 1.0 {
             return Err(ElementError::InvalidPoissonRatio { value: poisson });
         }
+        if !(material.density.is_finite() && material.density >= 0.0) {
+            return Err(ElementError::InvalidDensity {
+                value: material.density,
+            });
+        }
         let n_cp = patch.n_cp();
         if node_indices.len() != n_cp {
             return Err(ElementError::NodeCount {
@@ -117,7 +123,11 @@ impl IgaPatchElement {
         for &(u, v, parametric_weight) in &full {
             let mapping = mapping(&patch, &x, &y, u, v);
             if !mapping.det.is_finite() || mapping.det <= 0.0 {
-                return Err(ElementError::DegenerateArea);
+                return Err(if mapping.det.is_finite() && mapping.det < 0.0 {
+                    ElementError::ClockwiseOrdering
+                } else {
+                    ElementError::DegenerateArea
+                });
             }
             let weight = parametric_weight * mapping.det;
             area += weight;
@@ -138,8 +148,44 @@ impl IgaPatchElement {
         );
         for &(u, v, parametric_weight) in &shear {
             let mapping = mapping(&patch, &x, &y, u, v);
+            if !mapping.det.is_finite() || mapping.det <= 0.0 {
+                return Err(if mapping.det.is_finite() && mapping.det < 0.0 {
+                    ElementError::ClockwiseOrdering
+                } else {
+                    ElementError::DegenerateArea
+                });
+            }
             let weight = parametric_weight * mapping.det;
             add_shear(&mut k_local, &mapping, ds, weight, size);
+        }
+        for &(u_start, u_end) in &patch.space_u().knot_spans() {
+            for &(v_start, v_end) in &patch.space_v().knot_spans() {
+                for (u, v) in [
+                    (u_start, v_start),
+                    (u_end, v_start),
+                    (u_end, v_end),
+                    (u_start, v_end),
+                ] {
+                    let corner = mapping(&patch, &x, &y, u, v);
+                    if !corner.det.is_finite() || corner.det <= 0.0 {
+                        return Err(if corner.det.is_finite() && corner.det < 0.0 {
+                            ElementError::ClockwiseOrdering
+                        } else {
+                            ElementError::DegenerateArea
+                        });
+                    }
+                }
+            }
+        }
+        let scale_sq = x
+            .iter()
+            .zip(&y)
+            .map(|(xi, yi)| xi * xi + yi * yi)
+            .fold(0.0_f64, |peak, value| peak.max(value));
+        if !(area.is_finite() && scale_sq.is_finite() && scale_sq > 0.0)
+            || area <= 1.0e-12 * scale_sq
+        {
+            return Err(ElementError::DegenerateArea);
         }
 
         let k_global = transform_to_global(&axes, &k_local, size);
@@ -158,7 +204,7 @@ impl IgaPatchElement {
             for component in 0..3 {
                 mass[control_point * DOF_PER_NODE + component] = translational * share;
             }
-            for component in 3..DOF_PER_NODE {
+            for component in 3..5 {
                 mass[control_point * DOF_PER_NODE + component] = rotary * share;
             }
         }
@@ -204,6 +250,9 @@ impl IgaPatchElement {
     pub fn geometric_stiffness_matrix(&self, stress: InitialStress) -> Vec<Real> {
         let size = self.dofs.len();
         let mut local = vec![0.0; size * size];
+        if !stress.nx.is_finite() || !stress.ny.is_finite() || !stress.nxy.is_finite() {
+            return local;
+        }
         if stress.nx == 0.0 && stress.ny == 0.0 && stress.nxy == 0.0 {
             return local;
         }
@@ -235,6 +284,9 @@ impl IgaPatchElement {
     pub fn forces_at(&self, d_global: &[Real], u: Real, v: Real) -> ShellForces {
         let d = self.to_local(d_global);
         let mapping = mapping(&self.patch, &self.x, &self.y, u, v);
+        if !mapping.det.is_finite() || mapping.det <= 0.0 {
+            return ShellForces::default();
+        }
         let strain = b_times_d(&membrane_b(&mapping), &d);
         let membrane = mat_vec(&self.dm, &strain);
         let curvature = b_times_d(&bending_b(&mapping), &d);
@@ -331,11 +383,17 @@ impl Element for IgaPatchElement {
         self.consistent_load(q)
     }
 
-    fn end_forces(&self, d: &[Real], q: Vec3) -> Vec<Real> {
+    fn end_forces(&self, d: &[Real], q: Vec3) -> Result<Vec<Real>, ElementError> {
+        let size = self.dofs.len();
+        if d.len() != size {
+            return Err(ElementError::DisplacementLength {
+                expected: size,
+                count: d.len(),
+            });
+        }
         let d_local = self.to_local(d);
         // Local stiffness against a local load, like the shell.
         let load = self.local_consistent_load(q);
-        let size = self.dofs.len();
         let mut forces = vec![0.0; size];
         for row in 0..size {
             let stress: Real = (0..size)
@@ -343,7 +401,7 @@ impl Element for IgaPatchElement {
                 .sum();
             forces[row] = stress - load[row];
         }
-        forces
+        Ok(forces)
     }
 
     fn length(&self) -> Real {
@@ -361,6 +419,9 @@ impl Element for IgaPatchElement {
     }
 
     fn geometric_stiffness(&self, stress: InitialStress) -> Option<Vec<Real>> {
+        if !stress.nx.is_finite() || !stress.ny.is_finite() || !stress.nxy.is_finite() {
+            return None;
+        }
         Some(self.geometric_stiffness_matrix(stress))
     }
 }
@@ -404,7 +465,16 @@ fn mapping(patch: &BSplinePatch, x: &[Real], y: &[Real], u: Real, v: Real) -> Ma
         y_eta += dv * y;
     }
     let det = x_xi * y_eta - y_xi * x_eta;
-    let inverse = if det.abs() > 1.0e-30 { 1.0 / det } else { 0.0 };
+    let det_scale = x_xi.hypot(y_xi) * x_eta.hypot(y_eta);
+    let inverse = if det.is_finite()
+        && det_scale.is_finite()
+        && det_scale > 0.0
+        && det.abs() > 1.0e-15 * det_scale
+    {
+        1.0 / det
+    } else {
+        0.0
+    };
     let dx = basis
         .du
         .iter()
@@ -892,7 +962,9 @@ mod tests {
             values[2] = 0.7;
             values
         });
-        let forces = element.end_forces(&d, Vec3::ZERO);
+        let forces = element
+            .end_forces(&d, Vec3::ZERO)
+            .expect("matching displacement length");
         let allowed = 1.0e-9 * largest_stiffness(&element);
         for force in forces {
             assert!(force.abs() < allowed, "rigid force {force}");
@@ -917,6 +989,12 @@ mod tests {
         );
         // Rotary inertia carries the same share as translation.
         assert!((mass[2 * DOF_PER_NODE + 3] / mass[3] - 2.0).abs() < 1.0e-9);
+        for control_point in 0..mass.len() / DOF_PER_NODE {
+            let base = control_point * DOF_PER_NODE;
+            assert!(mass[base + 3] > 0.0);
+            assert!(mass[base + 4] > 0.0);
+            assert_eq!(mass[base + 5], 0.0);
+        }
     }
 
     #[test]
@@ -967,7 +1045,10 @@ mod tests {
             values
         });
         let allowed = 1.0e-9 * largest_stiffness(&element);
-        for force in element.end_forces(&translation, Vec3::ZERO) {
+        for force in element
+            .end_forces(&translation, Vec3::ZERO)
+            .expect("matching displacement length")
+        {
             assert!(force.abs() < allowed, "rigid force {force}");
         }
     }
@@ -1032,7 +1113,9 @@ mod tests {
         let element = element(rotated_rectangle(2.0, 2.0, std::f64::consts::FRAC_PI_6));
         let q = Vec3::new(0.0, 0.0, -1.0);
         let held = vec![0.0; element.dofs().len()];
-        let forces = element.end_forces(&held, q);
+        let forces = element
+            .end_forces(&held, q)
+            .expect("matching displacement length");
 
         let mut total = Vec3::ZERO;
         for point in 0..element.dofs().len() / DOF_PER_NODE {
@@ -1065,5 +1148,139 @@ mod tests {
         let reported = element.resultants(&held).expect("a shell quantity");
         let middle = element.forces_at(&held, 1.0, 1.5);
         assert_eq!(reported, middle);
+    }
+
+    #[test]
+    fn bad_density_and_folded_nets_are_rejected() {
+        let patch = rectangle(3.0, 2.0, 1, 1);
+        let nodes = [0, 1, 2, 3];
+        let mut bad_density = material();
+        bad_density.density = -1.0;
+        assert!(matches!(
+            IgaPatchElement::new(patch.clone(), THICKNESS, &bad_density, &nodes),
+            Err(ElementError::InvalidDensity { .. })
+        ));
+        bad_density.density = f64::NAN;
+        assert!(matches!(
+            IgaPatchElement::new(patch, THICKNESS, &bad_density, &nodes),
+            Err(ElementError::InvalidDensity { .. })
+        ));
+
+        let folded = BSplinePatch::from_grid(
+            &[
+                vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)],
+                vec![Vec3::new(0.9, 1.0, 0.0), Vec3::new(0.1, 1.0, 0.0)],
+            ],
+            1,
+            1,
+        )
+        .expect("a grid with an inverted top edge");
+        assert!(matches!(
+            IgaPatchElement::new(folded, THICKNESS, &material(), &nodes),
+            Err(ElementError::ClockwiseOrdering)
+        ));
+    }
+
+    #[test]
+    fn concave_control_nets_are_rejected() {
+        let nodes = [0, 1, 2, 3];
+        // Positive Jacobian at all 2×2 Gauss points (min ≈ +0.6876),
+        // negative at corner (1, 1) (det = -0.20).
+        let concave = BSplinePatch::from_grid(
+            &[
+                vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0)],
+                vec![Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.95, 0.95, 0.0)],
+            ],
+            1,
+            1,
+        )
+        .expect("a concave bilinear control net");
+        assert!(matches!(
+            IgaPatchElement::new(concave, THICKNESS, &material(), &nodes),
+            Err(ElementError::ClockwiseOrdering)
+        ));
+    }
+
+    #[test]
+    fn end_forces_rejects_wrong_displacement_length() {
+        let element = element(rectangle(3.0, 2.0, 1, 1));
+        assert!(matches!(
+            element.end_forces(&[0.0; 1], Vec3::ZERO),
+            Err(ElementError::DisplacementLength { .. })
+        ));
+    }
+
+    fn quadratic_form(matrix: &[Real], size: usize, d: &[Real]) -> Real {
+        let mut sum = 0.0;
+        for row in 0..size {
+            for column in 0..size {
+                sum += d[row] * matrix[row * size + column] * d[column];
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn geometric_stiffness_is_symmetric_and_follows_the_stress_sign() {
+        let element = element(rectangle(2.0, 2.0, 2, 2));
+        let size = element.dofs().len();
+        let matrix = element.geometric_stiffness_matrix(InitialStress::membrane(100.0, 0.0, 0.0));
+        let peak = matrix
+            .iter()
+            .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+        assert!(peak > 0.0);
+        for row in 0..size {
+            for column in 0..size {
+                let a = matrix[row * size + column];
+                let b = matrix[column * size + row];
+                assert!(
+                    (a - b).abs() <= 1.0e-9 * peak,
+                    "entries {a} and {b} differ"
+                );
+            }
+        }
+
+        // A uniform transverse translation moves every control point alike, so
+        // every slope is zero and the geometric energy vanishes.
+        let mut translation = vec![0.0; size];
+        for control_point in 0..size / DOF_PER_NODE {
+            translation[control_point * DOF_PER_NODE + 2] = 1.0;
+        }
+        let rigid_energy = quadratic_form(&matrix, size, &translation);
+        assert!(
+            rigid_energy.abs() <= 1.0e-9 * peak * size as Real,
+            "rigid energy {rigid_energy}"
+        );
+
+        let mut d = vec![0.0; size];
+        for (control_point, point) in control_points(&element).iter().enumerate() {
+            d[control_point * DOF_PER_NODE + 2] = point.x * point.x;
+        }
+        let tension = quadratic_form(&matrix, size, &d);
+        let compression_matrix =
+            element.geometric_stiffness_matrix(InitialStress::membrane(-100.0, 0.0, 0.0));
+        let compression = quadratic_form(&compression_matrix, size, &d);
+        assert!(tension > 0.0, "{tension}");
+        assert!((tension + compression).abs() <= 1.0e-9 * tension, "the sign must flip with the stress");
+    }
+
+    #[test]
+    fn non_finite_initial_stress_is_rejected() {
+        let element = element(rectangle(2.0, 2.0, 2, 2));
+        let formulation: &dyn Element = &element;
+        for stress in [
+            InitialStress::membrane(f64::NAN, 0.0, 0.0),
+            InitialStress::membrane(0.0, f64::NAN, 0.0),
+            InitialStress::membrane(0.0, 0.0, f64::NAN),
+            InitialStress::membrane(f64::INFINITY, 0.0, 0.0),
+            InitialStress::membrane(0.0, f64::NEG_INFINITY, 0.0),
+            InitialStress::membrane(0.0, 0.0, f64::INFINITY),
+        ] {
+            assert!(formulation.geometric_stiffness(stress).is_none());
+            assert!(element
+                .geometric_stiffness_matrix(stress)
+                .iter()
+                .all(|value| value.is_finite()));
+        }
     }
 }

@@ -45,6 +45,18 @@ impl TrussElement {
             });
         }
 
+        if !(material.elastic_modulus.is_finite() && material.elastic_modulus > 0.0) {
+            return Err(ElementError::InvalidRigidity {
+                name: "E",
+                value: material.elastic_modulus,
+            });
+        }
+        if !(section.area.is_finite() && section.area > 0.0) {
+            return Err(ElementError::InvalidRigidity {
+                name: "A",
+                value: section.area,
+            });
+        }
         let ea = material.elastic_modulus * section.area;
         if !(ea.is_finite() && ea > 0.0) {
             return Err(ElementError::InvalidRigidity {
@@ -53,6 +65,12 @@ impl TrussElement {
             });
         }
         let ea_over_l = ea / length;
+        if !(ea_over_l.is_finite() && ea_over_l > 0.0) {
+            return Err(ElementError::InvalidRigidity {
+                name: "EA/L",
+                value: ea_over_l,
+            });
+        }
         let axis = axes.row(0);
         let direction = [axis[0], axis[1], axis[2]];
 
@@ -117,8 +135,13 @@ impl Element for TrussElement {
         load
     }
 
-    fn end_forces(&self, d: &[Real], q: Vec3) -> Vec<Real> {
-        assert_eq!(d.len(), BAR_DOF, "bar end forces expect 12 global DOFs");
+    fn end_forces(&self, d: &[Real], q: Vec3) -> Result<Vec<Real>, ElementError> {
+        if d.len() != BAR_DOF {
+            return Err(ElementError::DisplacementLength {
+                expected: BAR_DOF,
+                count: d.len(),
+            });
+        }
         let axis = self.axes.row(0);
         let mut elongation = 0.0;
         for component in 0..3 {
@@ -126,11 +149,15 @@ impl Element for TrussElement {
             elongation += direction * (d[component + DOF_PER_NODE] - d[component]);
         }
         let elastic = self.ea_over_l * elongation;
-        let fixed_end = q.x * self.length / 2.0;
+        let half_load = q * (self.length / 2.0);
         let mut forces = vec![0.0; BAR_DOF];
-        forces[0] = -elastic - fixed_end;
-        forces[DOF_PER_NODE] = elastic - fixed_end;
-        forces
+        forces[0] = -elastic - half_load.x;
+        forces[1] = -half_load.y;
+        forces[2] = -half_load.z;
+        forces[DOF_PER_NODE] = elastic - half_load.x;
+        forces[DOF_PER_NODE + 1] = -half_load.y;
+        forces[DOF_PER_NODE + 2] = -half_load.z;
+        Ok(forces)
     }
 
     fn length(&self) -> Real {
@@ -142,9 +169,15 @@ impl Element for TrussElement {
     }
 
     fn geometric_stiffness(&self, stress: InitialStress) -> Option<Vec<Real>> {
+        if !stress.axial.is_finite() {
+            return None;
+        }
         let axis = self.axes.row(0);
         let direction = [axis[0], axis[1], axis[2]];
         let factor = stress.axial / self.length;
+        if !factor.is_finite() {
+            return None;
+        }
         let mut kg = [0.0; BAR_DOF * BAR_DOF];
         for row in 0..3 {
             for column in 0..3 {
@@ -249,7 +282,7 @@ mod tests {
         let mut vertical = 0.0;
         let mut horizontal = 0.0;
         for bar in [&left, &right] {
-            let local = bar.end_forces(&d, Vec3::ZERO);
+            let local = bar.end_forces(&d, Vec3::ZERO).expect("matching displacement length");
             assert_eq!(local[1], 0.0);
             assert_eq!(local[2], 0.0);
             assert_eq!(local[3], 0.0);
@@ -323,7 +356,9 @@ mod tests {
         // Both ends fixed, so the elastic part is zero and the end forces are
         // the fixed-end ones: half the load at each end, both opposing it.
         let element = bar();
-        let forces = element.end_forces(&[0.0; BAR_DOF], Vec3::new(4.0, 0.0, 0.0));
+        let forces = element
+            .end_forces(&[0.0; BAR_DOF], Vec3::new(4.0, 0.0, 0.0))
+            .expect("matching displacement length");
         assert!((forces[0] + 4.0).abs() < 1.0e-12, "{forces:?}");
         assert!((forces[DOF_PER_NODE] + 4.0).abs() < 1.0e-12, "{forces:?}");
         // The pair balances the applied 4 kN/m over 2 m.
@@ -345,5 +380,81 @@ mod tests {
         assert!((load[2] + 3.0).abs() < 1.0e-12, "{load:?}");
         assert!((load[DOF_PER_NODE + 2] + 3.0).abs() < 1.0e-12, "{load:?}");
         assert!(load[0].abs() < 1.0e-12, "{load:?}");
+    }
+
+    #[test]
+    fn a_held_bar_balances_a_uniform_transverse_load() {
+        // Both ends fixed, so the end forces must balance every component of
+        // the applied load, not only the axial one.
+        let element = bar();
+        let q = Vec3::new(0.0, 2.0, -3.0);
+        let forces = element
+            .end_forces(&[0.0; BAR_DOF], q)
+            .expect("matching displacement length");
+        assert!(forces[0].abs() < 1.0e-12, "{forces:?}");
+        assert!((forces[1] + 2.0).abs() < 1.0e-12, "{forces:?}");
+        assert!((forces[2] - 3.0).abs() < 1.0e-12, "{forces:?}");
+        assert!(forces[DOF_PER_NODE].abs() < 1.0e-12, "{forces:?}");
+        assert!((forces[DOF_PER_NODE + 1] + 2.0).abs() < 1.0e-12, "{forces:?}");
+        assert!((forces[DOF_PER_NODE + 2] - 3.0).abs() < 1.0e-12, "{forces:?}");
+        assert!(
+            (forces[1] + forces[DOF_PER_NODE + 1] + q.y * element.length()).abs() < 1.0e-12,
+            "{forces:?}"
+        );
+        assert!(
+            (forces[2] + forces[DOF_PER_NODE + 2] + q.z * element.length()).abs() < 1.0e-12,
+            "{forces:?}"
+        );
+    }
+
+    #[test]
+    fn negative_factors_overflow_and_bad_displacements_are_rejected() {
+        let mut negative_modulus = material();
+        negative_modulus.elastic_modulus = -210_000_000.0;
+        let mut negative_area = section();
+        negative_area.area = -0.01;
+        assert!(matches!(
+            TrussElement::new(
+                Vec3::ZERO,
+                Vec3::X,
+                0.0,
+                &negative_modulus,
+                &section(),
+                0,
+                1,
+            ),
+            Err(ElementError::InvalidRigidity { name: "E", .. })
+        ));
+        assert!(matches!(
+            TrussElement::new(
+                Vec3::ZERO,
+                Vec3::X,
+                0.0,
+                &material(),
+                &negative_area,
+                0,
+                1,
+            ),
+            Err(ElementError::InvalidRigidity { name: "A", .. })
+        ));
+        let mut huge = material();
+        huge.elastic_modulus = 1.0e200;
+        let mut huge_area = section();
+        huge_area.area = 1.0e200;
+        assert!(matches!(
+            TrussElement::new(Vec3::ZERO, Vec3::X, 0.0, &huge, &huge_area, 0, 1),
+            Err(ElementError::InvalidRigidity { name: "EA", .. })
+        ));
+        let element = bar();
+        assert!(matches!(
+            element.end_forces(&[0.0; BAR_DOF - 1], Vec3::ZERO),
+            Err(ElementError::DisplacementLength {
+                expected: BAR_DOF,
+                count: 11
+            })
+        ));
+        assert!(element
+            .geometric_stiffness(InitialStress::axial(f64::NAN))
+            .is_none());
     }
 }

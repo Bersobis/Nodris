@@ -59,6 +59,13 @@ pub enum ElementError {
         /// Node indices supplied.
         count: usize,
     },
+    /// A displacement vector does not match the element's degree of freedom count.
+    DisplacementLength {
+        /// Degrees of freedom the element expects.
+        expected: usize,
+        /// Values supplied.
+        count: usize,
+    },
 }
 
 impl fmt::Display for ElementError {
@@ -97,6 +104,12 @@ impl fmt::Display for ElementError {
                 write!(
                     f,
                     "a patch has {expected} control points, {count} nodes were given"
+                )
+            }
+            Self::DisplacementLength { expected, count } => {
+                write!(
+                    f,
+                    "element expects {expected} displacement values, got {count}"
                 )
             }
         }
@@ -146,7 +159,9 @@ impl InitialStress {
 ///
 /// The four-node shell and the isogeometric patch both report this type, so
 /// result post-processing does not depend on which area formulation produced
-/// the section forces.
+/// the section forces. Membrane forces `n11`, `n22` and `n12` are positive in
+/// tension. Bending moments `m11`, `m22` and `m12` are positive when they
+/// compress the positive 3 face and put the negative 3 face in tension.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ShellForces {
     /// Membrane force in local 1, tension positive.
@@ -215,7 +230,9 @@ pub(crate) fn member_lumped_mass(
         mass[component + DOF_PER_NODE] = translational / 2.0;
     }
     if rotary {
-        let torsional = density * section.torsion_constant * length / 1000.0;
+        // Torsional inertia uses the polar second moment, not the Saint-Venant
+        // torsion constant, which is much smaller for open sections.
+        let torsional = density * (section.inertia_y + section.inertia_z) * length / 1000.0;
         let about_y = density * section.inertia_y * length / 1000.0;
         let about_z = density * section.inertia_z * length / 1000.0;
         mass[3] = torsional / 2.0;
@@ -247,7 +264,9 @@ pub trait Element {
 
     /// Local end forces for global-axis displacements `d` in local DOF order,
     /// with load `q` in local axes [kN/m].
-    fn end_forces(&self, d: &[Real], q: Vec3) -> Vec<Real>;
+    ///
+    /// Returns an error when `d.len()` does not match `dofs().len()`.
+    fn end_forces(&self, d: &[Real], q: Vec3) -> Result<Vec<Real>, ElementError>;
 
     /// Length along the member axis in metres.
     fn length(&self) -> Real;
@@ -309,7 +328,15 @@ mod tests {
             assert!(close(truss[component], translational));
             assert!(close(truss[component + DOF_PER_NODE], translational));
         }
-        assert!(frame[3] > 0.0 && frame[4] > 0.0 && frame[5] > 0.0);
+        let polar = density * (section.inertia_y + section.inertia_z) * length / 2000.0;
+        let flexural_y = density * section.inertia_y * length / 2000.0;
+        let flexural_z = density * section.inertia_z * length / 2000.0;
+        assert!(close(frame[3], polar));
+        assert!(close(frame[DOF_PER_NODE + 3], polar));
+        assert!(close(frame[4], flexural_y));
+        assert!(close(frame[DOF_PER_NODE + 4], flexural_y));
+        assert!(close(frame[5], flexural_z));
+        assert!(close(frame[DOF_PER_NODE + 5], flexural_z));
         assert!(close(truss[3], 0.0));
         assert!(close(truss[4], 0.0));
         assert!(close(truss[5], 0.0));
@@ -369,16 +396,22 @@ mod tests {
             load
         }
 
-        fn end_forces(&self, d: &[Real], q: Vec3) -> Vec<Real> {
+        fn end_forces(&self, d: &[Real], q: Vec3) -> Result<Vec<Real>, ElementError> {
+            if d.len() != self.dofs.len() {
+                return Err(ElementError::DisplacementLength {
+                    expected: self.dofs.len(),
+                    count: d.len(),
+                });
+            }
             let load = self.equivalent_load(q);
-            (0..d.len())
+            Ok((0..d.len())
                 .map(|row| {
                     let stress: Real = (0..d.len())
                         .map(|column| self.stiffness[row * d.len() + column] * d[column])
                         .sum();
                     stress - load[row]
                 })
-                .collect()
+                .collect())
         }
 
         fn length(&self) -> Real {
@@ -451,7 +484,9 @@ mod tests {
             .geometric_stiffness(InitialStress::axial(-1.0))
             .is_none());
         let d = vec![0.0; 2 * DOF_PER_NODE];
-        let forces = formulation.end_forces(&d, q);
+        let forces = formulation
+            .end_forces(&d, q)
+            .expect("matching displacement length");
         assert_eq!(forces[0], -1.0);
         assert_eq!(forces.len(), formulation.dofs().len());
     }
