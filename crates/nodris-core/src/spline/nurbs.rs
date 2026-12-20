@@ -6,46 +6,90 @@
 //! without weights never enters this module, which keeps the polynomial path
 //! free of the division.
 
-use super::PatchBasis;
 use crate::math::Real;
 
-/// Converts polynomial basis values and parametric derivatives to rational ones
-/// in place.
+/// Converts active polynomial basis values to rational ones in place.
 ///
-/// `weights` is row-major in the control net, the same order as [`PatchBasis`].
-/// Every entry is finite and positive, which
+/// Active weights are scaled by their maximum before summing so uniformly huge
+/// or tiny finite weights cannot overflow or underflow intermediate values.
+/// Every weight must be finite and positive, which
 /// [`BSplinePatch::from_grid_weighted`](super::BSplinePatch::from_grid_weighted)
-/// checks when the patch is built, so `W` stays positive and the quotient is
-/// defined over the whole patch.
-pub(crate) fn rationalise(basis: &mut PatchBasis, weights: &[Real]) {
-    let mut denominator = 0.0;
-    let mut denominator_du = 0.0;
-    let mut denominator_dv = 0.0;
-    for (((&value, &du), &dv), &weight) in basis
-        .values
+/// enforces at construction time.
+pub(crate) fn rationalise_values(values: &mut [Real], weights: &[Real]) {
+    debug_assert_eq!(values.len(), weights.len());
+    let w_max = values
         .iter()
-        .zip(&basis.du)
-        .zip(&basis.dv)
         .zip(weights)
-    {
-        denominator += value * weight;
-        denominator_du += du * weight;
-        denominator_dv += dv * weight;
-    }
-    let inverse = 1.0 / denominator;
-    let inverse_squared = inverse * inverse;
+        .filter(|(&v, _)| v != 0.0)
+        .fold(0.0 as Real, |max_w, (_, &w)| max_w.max(w));
+    debug_assert!(w_max > 0.0);
 
-    for (((value, du), dv), &weight) in basis
-        .values
+    let mut w_sum = 0.0;
+    for (&v, &raw_w) in values.iter().zip(weights) {
+        if v != 0.0 {
+            w_sum += v * (raw_w / w_max);
+        }
+    }
+    debug_assert!(w_sum > 0.0 && w_sum.is_finite());
+    let inv = 1.0 / w_sum;
+    for (v, &raw_w) in values.iter_mut().zip(weights) {
+        if *v != 0.0 {
+            *v = (*v * (raw_w / w_max)) * inv;
+        }
+    }
+}
+
+/// Converts active polynomial basis values and first parametric derivatives to
+/// rational ones in place.
+///
+/// Uses `w_max` scaling and the reduced quotient rule
+/// `dR = (dN * w - R * dW) / W` to avoid `weight * denominator` overflow.
+pub(crate) fn rationalise_slices(
+    values: &mut [Real],
+    du: &mut [Real],
+    dv: &mut [Real],
+    weights: &[Real],
+) {
+    debug_assert_eq!(values.len(), du.len());
+    debug_assert_eq!(values.len(), dv.len());
+    debug_assert_eq!(values.len(), weights.len());
+
+    let w_max = values
+        .iter()
+        .zip(du.iter())
+        .zip(dv.iter())
+        .zip(weights)
+        .filter(|(((&v, &du), &dv), _)| v != 0.0 || du != 0.0 || dv != 0.0)
+        .fold(0.0 as Real, |max_w, (_, &w)| max_w.max(w));
+    debug_assert!(w_max > 0.0);
+
+    let (mut w_sum, mut w_du, mut w_dv) = (0.0, 0.0, 0.0);
+    for (((&v, &d_u), &d_v), &raw_w) in values.iter().zip(du.iter()).zip(dv.iter()).zip(weights) {
+        if v == 0.0 && d_u == 0.0 && d_v == 0.0 {
+            continue;
+        }
+        let w = raw_w / w_max;
+        w_sum += v * w;
+        w_du += d_u * w;
+        w_dv += d_v * w;
+    }
+    debug_assert!(w_sum > 0.0 && w_sum.is_finite());
+    let inv = 1.0 / w_sum;
+
+    for (((v, d_u), d_v), &raw_w) in values
         .iter_mut()
-        .zip(&mut basis.du)
-        .zip(&mut basis.dv)
+        .zip(du.iter_mut())
+        .zip(dv.iter_mut())
         .zip(weights)
     {
-        let weighted = *value * weight;
-        *value = weighted * inverse;
-        *du = (*du * weight * denominator - weighted * denominator_du) * inverse_squared;
-        *dv = (*dv * weight * denominator - weighted * denominator_dv) * inverse_squared;
+        if *v == 0.0 && *d_u == 0.0 && *d_v == 0.0 {
+            continue;
+        }
+        let w = raw_w / w_max;
+        let r = (*v * w) * inv;
+        *v = r;
+        *d_u = (*d_u * w - r * w_du) * inv;
+        *d_v = (*d_v * w - r * w_dv) * inv;
     }
 }
 
@@ -58,7 +102,7 @@ mod tests {
     /// corner with weight `1/√2`, which is what turns the two quadratic
     /// segments into an arc. The `v` direction is a straight extrusion.
     fn quarter_cylinder() -> BSplinePatch {
-        let weight = std::f64::consts::FRAC_1_SQRT_2;
+        let weight = 1.0 / (2.0 as Real).sqrt();
         let control = vec![
             vec![Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0)],
             vec![Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 1.0, 1.0)],
@@ -175,7 +219,7 @@ mod tests {
                 expected: 4,
             })
         );
-        for &bad in &[0.0, -1.0, f64::NAN] {
+        for &bad in &[0.0, -1.0, Real::NAN, Real::INFINITY, Real::NEG_INFINITY] {
             assert!(
                 matches!(
                     BSplinePatch::from_grid_weighted(&net, &[1.0, bad, 1.0, 1.0], 1, 1),
@@ -183,6 +227,81 @@ mod tests {
                 ),
                 "weight {bad} was accepted"
             );
+        }
+    }
+
+    #[test]
+    fn out_of_domain_and_nan_rational_eval() {
+        let patch = quarter_cylinder();
+        for &(u, v) in &[(-0.1, 0.5), (1.1, 0.5), (0.5, -0.1), (0.5, 1.1)] {
+            assert!(patch.local_basis(u, v).is_none());
+            let basis = patch.basis(u, v);
+            assert!(basis.values.iter().all(|&x| x == 0.0));
+            assert!(basis.du.iter().all(|&x| x == 0.0));
+            assert!(basis.dv.iter().all(|&x| x == 0.0));
+            assert_eq!(patch.point(u, v), Vec3::ZERO);
+            assert_eq!(patch.tangents(u, v), (Vec3::ZERO, Vec3::ZERO));
+        }
+        for &(u, v) in &[(Real::NAN, 0.5), (0.5, Real::NAN)] {
+            assert!(patch.local_basis(u, v).is_none());
+            let basis = patch.basis(u, v);
+            assert!(basis.values.iter().all(|x| x.is_nan()));
+            assert!(patch.point(u, v).x.is_nan());
+        }
+    }
+
+    #[test]
+    fn extreme_uniform_weights_stay_finite_and_exact() {
+        let base = quarter_cylinder();
+        let base_weights = base.weights().expect("rational patch");
+        for &scale in &[1.0e200, 1.0e-200] {
+            let scaled_weights: Vec<Real> = base_weights.iter().map(|&w| w * scale).collect();
+            let scaled =
+                BSplinePatch::from_grid_weighted(base.control_net(), &scaled_weights, 2, 1)
+                    .expect("scaled finite positive weights");
+            for &u in &[0.0, 0.3, 0.5, 0.9, 1.0] {
+                for &v in &[0.0, 0.4, 1.0] {
+                    assert!((scaled.point(u, v) - base.point(u, v)).norm() < 1.0e-12);
+                    let (bu, bv) = base.tangents(u, v);
+                    let (su, sv) = scaled.tangents(u, v);
+                    assert!((su - bu).norm() < 1.0e-12);
+                    assert!((sv - bv).norm() < 1.0e-12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn weighted_derivatives_match_fd_on_non_uniform_knots() {
+        let net = vec![
+            vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.3)],
+            vec![Vec3::new(1.0, 0.4, 0.0), Vec3::new(1.0, 2.1, 0.5)],
+            vec![Vec3::new(2.0, 0.2, 0.4), Vec3::new(2.0, 2.3, 0.1)],
+            vec![Vec3::new(4.0, 0.0, 0.0), Vec3::new(4.0, 2.0, 0.0)],
+        ];
+        let weights = [1.0, 1.0, 0.7, 0.8, 1.5, 1.2, 1.0, 1.0];
+        let patch = BSplinePatch::from_knots_weighted(
+            &net,
+            &weights,
+            vec![0.0, 0.0, 0.0, 0.25, 1.0, 1.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        )
+        .expect("non-uniform weighted strip");
+        let step = 1.0e-6;
+        for &u in &[0.12, 0.45, 0.8] {
+            for &v in &[0.25, 0.7] {
+                let (du, dv) = patch.tangents(u, v);
+                let fd_u = (patch.point(u + step, v) - patch.point(u - step, v)) / (2.0 * step);
+                let fd_v = (patch.point(u, v + step) - patch.point(u, v - step)) / (2.0 * step);
+                assert!(
+                    (du - fd_u).norm() < 1.0e-7,
+                    "du {du:?} vs {fd_u:?} at ({u}, {v})"
+                );
+                assert!(
+                    (dv - fd_v).norm() < 1.0e-7,
+                    "dv {dv:?} vs {fd_v:?} at ({u}, {v})"
+                );
+            }
         }
     }
 }

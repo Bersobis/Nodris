@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use super::nurbs::rationalise;
+use super::nurbs::{rationalise_slices, rationalise_values};
 use super::BSplineSpace;
 use crate::math::{Real, Vec3};
 use crate::model::PatchDirection;
@@ -19,6 +19,49 @@ pub struct PatchBasis {
     pub du: Vec<Real>,
     /// `∂N_A/∂v`.
     pub dv: Vec<Real>,
+}
+
+/// Active basis values and first parametric derivatives on one knot span.
+///
+/// Holds only the `(p_u + 1) * (p_v + 1)` potentially non-zero functions
+/// starting at `(first_u, first_v)`, row-major within the local window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LocalPatchBasis {
+    /// First active control-point index in `u` (`span_u - p_u`).
+    pub first_u: usize,
+    /// First active control-point index in `v` (`span_v - p_v`).
+    pub first_v: usize,
+    /// Number of active functions in `u` (`p_u + 1`).
+    pub n_local_u: usize,
+    /// Number of active functions in `v` (`p_v + 1`).
+    pub n_local_v: usize,
+    /// Total control points along `v` in the owning patch, for global indexing.
+    pub n_v: usize,
+    /// Active `N_A(u, v)` (or `R_A(u, v)` for rational patches).
+    pub values: Vec<Real>,
+    /// Active `∂N_A/∂u` (or `∂R_A/∂u`).
+    pub du: Vec<Real>,
+    /// Active `∂N_A/∂v` (or `∂R_A/∂v`).
+    pub dv: Vec<Real>,
+}
+
+impl LocalPatchBasis {
+    /// Iterates over `(global_index, value, du, dv)` for every active control point.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, Real, Real, Real)> + '_ {
+        (0..self.n_local_u).flat_map(move |ou| {
+            let global_row = (self.first_u + ou) * self.n_v + self.first_v;
+            let local_row = ou * self.n_local_v;
+            (0..self.n_local_v).map(move |ov| {
+                let local = local_row + ov;
+                (
+                    global_row + ov,
+                    self.values[local],
+                    self.du[local],
+                    self.dv[local],
+                )
+            })
+        })
+    }
 }
 
 /// Why a control net cannot define a patch.
@@ -67,6 +110,22 @@ pub enum SplineError {
     KnotsNotIncreasing,
     /// The knot vector is not clamped at both ends.
     KnotsNotClamped,
+    /// The parametric domain has zero width (`knots[n] <= knots[degree]`).
+    DegenerateDomain,
+    /// A knot has multiplicity greater than `degree + 1`.
+    ExcessKnotMultiplicity,
+    /// A surface patch direction requested degree zero.
+    ZeroDegree {
+        /// The direction that failed.
+        direction: PatchDirection,
+    },
+    /// A control point contains a non-finite coordinate.
+    NonFiniteControlPoint {
+        /// Row index along `u`.
+        iu: usize,
+        /// Column index along `v`.
+        iv: usize,
+    },
 }
 
 impl fmt::Display for SplineError {
@@ -106,11 +165,36 @@ impl fmt::Display for SplineError {
                 write!(f, "a knot is not finite or the knot vector decreases")
             }
             Self::KnotsNotClamped => write!(f, "the knot vector is not clamped at both ends"),
+            Self::DegenerateDomain => write!(f, "parametric domain has zero width"),
+            Self::ExcessKnotMultiplicity => {
+                write!(f, "knot multiplicity exceeds degree + 1")
+            }
+            Self::ZeroDegree { direction } => {
+                write!(f, "{} direction must have degree >= 1", direction.as_str())
+            }
+            Self::NonFiniteControlPoint { iu, iv } => {
+                write!(f, "control point ({iu}, {iv}) is not finite")
+            }
         }
     }
 }
 
 impl std::error::Error for SplineError {}
+
+fn validate_net(control: &[Vec<Vec3>]) -> Result<usize, SplineError> {
+    let columns = control.first().ok_or(SplineError::RaggedControlNet)?.len();
+    if columns == 0 || control.iter().any(|row| row.len() != columns) {
+        return Err(SplineError::RaggedControlNet);
+    }
+    for (iu, row) in control.iter().enumerate() {
+        for (iv, point) in row.iter().enumerate() {
+            if !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite()) {
+                return Err(SplineError::NonFiniteControlPoint { iu, iv });
+            }
+        }
+    }
+    Ok(columns)
+}
 
 /// A clamped tensor-product B-spline patch.
 #[derive(Clone, Debug, PartialEq)]
@@ -133,9 +217,16 @@ impl BSplinePatch {
         degree_u: usize,
         degree_v: usize,
     ) -> Result<Self, SplineError> {
-        let columns = control.first().ok_or(SplineError::RaggedControlNet)?.len();
-        if columns == 0 || control.iter().any(|row| row.len() != columns) {
-            return Err(SplineError::RaggedControlNet);
+        let columns = validate_net(control)?;
+        if degree_u == 0 {
+            return Err(SplineError::ZeroDegree {
+                direction: PatchDirection::U,
+            });
+        }
+        if degree_v == 0 {
+            return Err(SplineError::ZeroDegree {
+                direction: PatchDirection::V,
+            });
         }
         if control.len() <= degree_u {
             return Err(SplineError::TooFewControlPoints {
@@ -172,10 +263,7 @@ impl BSplinePatch {
         knots_u: Vec<Real>,
         knots_v: Vec<Real>,
     ) -> Result<Self, SplineError> {
-        let columns = control.first().ok_or(SplineError::RaggedControlNet)?.len();
-        if columns == 0 || control.iter().any(|row| row.len() != columns) {
-            return Err(SplineError::RaggedControlNet);
-        }
+        let columns = validate_net(control)?;
         let degree_u = BSplineSpace::degree_for(&knots_u, control.len()).ok_or(
             SplineError::KnotCountMismatch {
                 direction: PatchDirection::U,
@@ -189,6 +277,16 @@ impl BSplinePatch {
                 knots: knots_v.len(),
                 control_points: columns,
             })?;
+        if degree_u == 0 {
+            return Err(SplineError::ZeroDegree {
+                direction: PatchDirection::U,
+            });
+        }
+        if degree_v == 0 {
+            return Err(SplineError::ZeroDegree {
+                direction: PatchDirection::V,
+            });
+        }
         Ok(Self {
             u: BSplineSpace::from_knots(degree_u, knots_u)?,
             v: BSplineSpace::from_knots(degree_v, knots_v)?,
@@ -270,63 +368,157 @@ impl BSplinePatch {
         &self.control
     }
 
+    /// Weights for a rational patch, row-major, or `None` for a polynomial patch.
+    pub fn weights(&self) -> Option<&[Real]> {
+        self.weights.as_deref()
+    }
+
+    /// Returns `true` when the patch carries rational NURBS weights.
+    pub fn is_rational(&self) -> bool {
+        self.weights.is_some()
+    }
+
     /// Parametric domain `((u0, u1), (v0, v1))`.
     pub fn domain(&self) -> ((Real, Real), (Real, Real)) {
         (self.u.domain(), self.v.domain())
     }
 
-    /// Basis values and first parametric derivatives at `(u, v)`.
+    /// Active basis values and first parametric derivatives at `(u, v)`.
     ///
-    /// Rational when the patch carries weights, polynomial otherwise. The
-    /// rational form is `R_A = N_A w_A / W` with `W = Σ N_B w_B`, and its
-    /// derivative is the quotient rule applied to that ratio.
-    pub fn basis(&self, u: Real, v: Real) -> PatchBasis {
-        let n_u = self.n_u();
-        let n_v = self.n_v();
-        // Every row of the net shares the same `v` basis, so evaluate it once
-        // rather than once per row.
-        let basis_v: Vec<Real> = (0..n_v).map(|iv| self.v.basis(iv, v)).collect();
-        let derivative_v: Vec<Real> = (0..n_v).map(|iv| self.v.basis_derivative(iv, v)).collect();
-        let mut basis = PatchBasis {
-            values: vec![0.0; n_u * n_v],
-            du: vec![0.0; n_u * n_v],
-            dv: vec![0.0; n_u * n_v],
-        };
-        for iu in 0..n_u {
-            let nu = self.u.basis(iu, u);
-            let dnu = self.u.basis_derivative(iu, u);
-            let row = iu * n_v;
-            for (offset, (&nv, &dnv)) in basis_v.iter().zip(&derivative_v).enumerate() {
-                let index = row + offset;
-                basis.values[index] = nu * nv;
-                basis.du[index] = dnu * nv;
-                basis.dv[index] = nu * dnv;
+    /// Evaluates only the `(p_u + 1) * (p_v + 1)` non-zero functions on the
+    /// active knot span. Returns `None` outside the domain or for `NaN`.
+    pub fn local_basis(&self, u: Real, v: Real) -> Option<LocalPatchBasis> {
+        let (first_u, ders_u) = self.u.active_basis_derivatives(u, 1)?;
+        let (first_v, ders_v) = self.v.active_basis_derivatives(v, 1)?;
+        let n_local_u = ders_u[0].len();
+        let n_local_v = ders_v[0].len();
+        let total = n_local_u * n_local_v;
+        let mut values = Vec::with_capacity(total);
+        let mut du = Vec::with_capacity(total);
+        let mut dv = Vec::with_capacity(total);
+        for (&nu, &dnu) in ders_u[0].iter().zip(&ders_u[1]) {
+            for (&nv, &dnv) in ders_v[0].iter().zip(&ders_v[1]) {
+                values.push(nu * nv);
+                du.push(dnu * nv);
+                dv.push(nu * dnv);
             }
         }
+        let n_v = self.n_v();
         if let Some(weights) = &self.weights {
-            rationalise(&mut basis, weights);
+            let mut local_weights = Vec::with_capacity(total);
+            for ou in 0..n_local_u {
+                let row = (first_u + ou) * n_v + first_v;
+                local_weights.extend_from_slice(&weights[row..row + n_local_v]);
+            }
+            rationalise_slices(&mut values, &mut du, &mut dv, &local_weights);
+        }
+        Some(LocalPatchBasis {
+            first_u,
+            first_v,
+            n_local_u,
+            n_local_v,
+            n_v,
+            values,
+            du,
+            dv,
+        })
+    }
+
+    /// Basis values and first parametric derivatives at `(u, v)`.
+    ///
+    /// Rational when the patch carries weights, polynomial otherwise. Finite
+    /// out-of-domain parameters return zeroed vectors; `NaN` parameters
+    /// propagate `NaN`.
+    pub fn basis(&self, u: Real, v: Real) -> PatchBasis {
+        let size = self.n_cp();
+        if u.is_nan() || v.is_nan() {
+            return PatchBasis {
+                values: vec![Real::NAN; size],
+                du: vec![Real::NAN; size],
+                dv: vec![Real::NAN; size],
+            };
+        }
+        let mut basis = PatchBasis {
+            values: vec![0.0; size],
+            du: vec![0.0; size],
+            dv: vec![0.0; size],
+        };
+        if let Some(local) = self.local_basis(u, v) {
+            for (index, value, d_u, d_v) in local.iter() {
+                basis.values[index] = value;
+                basis.du[index] = d_u;
+                basis.dv[index] = d_v;
+            }
         }
         basis
     }
 
     /// The patch map `x(u, v)`.
     pub fn point(&self, u: Real, v: Real) -> Vec3 {
-        let basis = self.basis(u, v);
-        self.combine(&basis.values)
+        if u.is_nan() || v.is_nan() {
+            return Vec3::new(Real::NAN, Real::NAN, Real::NAN);
+        }
+        let Some((first_u, bu)) = self.u.active_basis(u) else {
+            return Vec3::ZERO;
+        };
+        let Some((first_v, bv)) = self.v.active_basis(v) else {
+            return Vec3::ZERO;
+        };
+        let mut values = Vec::with_capacity(bu.len() * bv.len());
+        for &nu in &bu {
+            for &nv in &bv {
+                values.push(nu * nv);
+            }
+        }
+        if let Some(weights) = &self.weights {
+            let n_v = self.n_v();
+            let mut local_weights = Vec::with_capacity(values.len());
+            for ou in 0..bu.len() {
+                let row = (first_u + ou) * n_v + first_v;
+                local_weights.extend_from_slice(&weights[row..row + bv.len()]);
+            }
+            rationalise_values(&mut values, &local_weights);
+        }
+        let mut sum = Vec3::ZERO;
+        let mut k = 0;
+        for ou in 0..bu.len() {
+            for ov in 0..bv.len() {
+                sum = sum + self.control[first_u + ou][first_v + ov] * values[k];
+                k += 1;
+            }
+        }
+        sum
+    }
+
+    /// Evaluates `(x, ∂x/∂u, ∂x/∂v)` in a single pass over the active span.
+    pub fn eval(&self, u: Real, v: Real) -> (Vec3, Vec3, Vec3) {
+        if u.is_nan() || v.is_nan() {
+            let nan = Vec3::new(Real::NAN, Real::NAN, Real::NAN);
+            return (nan, nan, nan);
+        }
+        let Some(local) = self.local_basis(u, v) else {
+            return (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+        };
+        let mut point = Vec3::ZERO;
+        let mut du = Vec3::ZERO;
+        let mut dv = Vec3::ZERO;
+        let mut k = 0;
+        for ou in 0..local.n_local_u {
+            for ov in 0..local.n_local_v {
+                let cp = self.control[local.first_u + ou][local.first_v + ov];
+                point = point + cp * local.values[k];
+                du = du + cp * local.du[k];
+                dv = dv + cp * local.dv[k];
+                k += 1;
+            }
+        }
+        (point, du, dv)
     }
 
     /// The two parametric tangents `(∂x/∂u, ∂x/∂v)`.
     pub fn tangents(&self, u: Real, v: Real) -> (Vec3, Vec3) {
-        let basis = self.basis(u, v);
-        (self.combine(&basis.du), self.combine(&basis.dv))
-    }
-
-    fn combine(&self, weights: &[Real]) -> Vec3 {
-        self.control
-            .iter()
-            .flatten()
-            .zip(weights)
-            .fold(Vec3::ZERO, |sum, (&point, &weight)| sum + point * weight)
+        let (_, du, dv) = self.eval(u, v);
+        (du, dv)
     }
 }
 
@@ -435,7 +627,7 @@ mod tests {
         let difference = [0.0, 0.1, 0.25, 0.4]
             .iter()
             .map(|&u| (patch.point(u, 0.5).x - uniform.point(u, 0.5).x).abs())
-            .fold(0.0_f64, f64::max);
+            .fold(0.0 as Real, Real::max);
         assert!(difference > 1.0e-3, "the two patches agree to {difference}");
     }
 
@@ -519,5 +711,51 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn non_finite_control_points_and_zero_degree_are_rejected() {
+        let mut bad = bilinear_net();
+        bad[1][0] = Vec3::new(1.0, Real::NAN, 0.0);
+        assert_eq!(
+            BSplinePatch::from_grid(&bad, 1, 1),
+            Err(SplineError::NonFiniteControlPoint { iu: 1, iv: 0 })
+        );
+        assert_eq!(
+            BSplinePatch::from_grid(&bilinear_net(), 0, 1),
+            Err(SplineError::ZeroDegree {
+                direction: PatchDirection::U,
+            })
+        );
+        assert_eq!(
+            BSplinePatch::from_knots(
+                &bilinear_net(),
+                vec![0.0, 0.5, 1.0],
+                vec![0.0, 0.0, 1.0, 1.0]
+            ),
+            Err(SplineError::ZeroDegree {
+                direction: PatchDirection::U,
+            })
+        );
+    }
+
+    #[test]
+    fn local_basis_and_eval_agree_with_full_basis() {
+        let (net, knots_u, knots_v) = non_uniform_strip();
+        let patch = BSplinePatch::from_knots(&net, knots_u, knots_v).unwrap();
+        let (u, v) = (0.37, 0.62);
+        let full = patch.basis(u, v);
+        let local = patch.local_basis(u, v).expect("in domain");
+        assert_eq!(local.values.len(), 3 * 2);
+        for (index, value, d_u, d_v) in local.iter() {
+            assert!((full.values[index] - value).abs() < 1.0e-13);
+            assert!((full.du[index] - d_u).abs() < 1.0e-13);
+            assert!((full.dv[index] - d_v).abs() < 1.0e-13);
+        }
+        let (pt, du, dv) = patch.eval(u, v);
+        assert!((pt - patch.point(u, v)).norm() < 1.0e-13);
+        let (t_u, t_v) = patch.tangents(u, v);
+        assert!((du - t_u).norm() < 1.0e-13);
+        assert!((dv - t_v).norm() < 1.0e-13);
     }
 }

@@ -11,5 +11,5 @@ mod nurbs;
 mod patch;
 mod space;
 
-pub use patch::{BSplinePatch, PatchBasis, SplineError};
+pub use patch::{BSplinePatch, LocalPatchBasis, PatchBasis, SplineError};
 pub use space::BSplineSpace;
